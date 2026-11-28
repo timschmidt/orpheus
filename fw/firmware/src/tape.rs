@@ -512,6 +512,8 @@ fn log_end(end: End, frames: u64, (stage, spare): (usize, usize), live: &Live, s
         .push_u32(live.lost_frames() as u32)
         .push_str(ts!(b" werr="))
         .push_u32(live.write_errors())
+        .push_str(ts!(b" qlost="))
+        .push_u32(live.split.overflow)
         .push_str(ts!(b" fail="))
         .push_str(fail);
     l.emit();

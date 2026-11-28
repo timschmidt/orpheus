@@ -725,6 +725,14 @@ impl<B: AsRef<[i16]> + AsMut<[i16]>> Card<B> {
             return Work::Ring;
         }
         if self.job.is_some() {
+            // The next piece looked at meanwhile (talk is dropped at once,
+            // a song waits as `pending`): an extraction slower than the
+            // radio otherwise lets short talk pieces push the next songs
+            // out of the splitter's queue (UI-5e on the player, 2026-11-28:
+            // 2 songs saved of 5).
+            if self.pending.is_none() && self.opening.is_none() && l.piece_ready() {
+                return Work::Look;
+            }
             return match self.job_next {
                 JobNext::Extract => Work::Extract,
                 JobNext::Finish => Work::Finish,

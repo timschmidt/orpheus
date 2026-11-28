@@ -276,7 +276,7 @@ struct Pending {
     paused: bool,
 }
 
-const QUEUE: usize = 4;
+const QUEUE: usize = 8;
 
 /// The splitter. About 5 KiB (the history and the finished pieces).
 #[derive(Clone, Debug)]

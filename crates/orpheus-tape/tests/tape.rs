@@ -408,3 +408,44 @@ fn without_a_clock_tapes_are_numbered() {
     let dirs: Vec<String> = list(&mut vol, "/Recordings/Radio").into_iter().map(|(n, _)| n).collect();
     assert_eq!(dirs, ["Tape TEST FM (FM 101.90)"]);
 }
+
+/// UI-5e on the player (2026-11-28): a 29-minute tape saved 2 songs of 5
+/// named ones. While a song was extracted (FLAC, slower than the radio:
+/// 13 minutes for "Total Eclipse Of The Heart") the deck looked at no
+/// piece, the splitter's queue (4) filled with short talk pieces and the
+/// next songs were pushed out of it ("Radioactive", "Enjoy The Silence",
+/// "Cruel Summer" never looked at). Now the deck looks at pieces while a
+/// song is extracted (talk is dropped at once) and the queue holds 8.
+#[test]
+fn regress_tape_talk_while_a_song_is_extracted_does_not_push_songs_out() {
+    let rate = 16_000;
+    let mut p = Prog::new(rate);
+    p.rtplus(0, false, "", "", 0);
+    p.talk(6_000);
+    p.silence(800, Some(-75.0));
+    p.song("First", "A", 60_000, 2_000, 800, 1);
+    let hold_from = p.frames();
+    for (i, title) in ["Second", "Third", "Fourth"].iter().enumerate() {
+        // Talk with its RadioText changing: a piece at each change.
+        for _ in 0..4 {
+            p.rtplus(p.frames(), false, "", "", 0);
+            p.talk(4_000);
+        }
+        p.silence(800, Some(-75.0));
+        p.song(title, "B", 60_000, 2_000, 800, i as u32 + 2);
+    }
+    p.rtplus(p.frames(), false, "", "", 0);
+    p.talk(20_000);
+    let hold_to = p.frames() - p.ms_frames(15_000);
+    let mut cache = vec![orpheus_fs::CacheSlot::EMPTY; 16];
+    let mut vol = mount(image(96, FsKind::Fat32), &mut cache);
+    let cfg = orpheus_tape::Config { rate, format: Format::Wav, ..cfg(rate) };
+    let run = Run { ring_min: 10, hold_extract: Some((hold_from, hold_to)), ..Run::default() };
+    let t = record(&mut vol, &p, cfg, &mut Lib::default(), run).unwrap();
+    let names: Vec<String> = list(&mut vol, TAPE).into_iter().map(|(n, _)| n).collect();
+    assert_eq!(t.deck.counts.saved, 4, "{names:?}");
+    assert_eq!(
+        names,
+        ["01 A - First.wav", "02 B - Second.wav", "03 B - Third.wav", "04 B - Fourth.wav", "Tape.m3u8"]
+    );
+}
