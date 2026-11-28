@@ -548,6 +548,10 @@ impl Plan {
 /// code when the window is full ([`pack_cold_sharing`]).
 const SHARE_MIN_FREE: u32 = 1024;
 
+/// Constants up to this size join the group of a constant they refer to,
+/// or that refers to them, when it has room ([`pack_cold_sharing`]).
+const RELATED_MAX: u32 = 1024;
+
 /// The physical line of the rodata cache an address of the rodata window
 /// maps to (0–15: its offset in a 16 KiB group).
 const fn ro_line(va: u32) -> u32 {
@@ -936,9 +940,34 @@ pub fn pack_cold_sharing(
             MAX_CODE_PAGES * PAGE_SIZE
         );
     }
+    // Small constants that refer to each other (a table of pointers and
+    // what it points to) go into one group when it has room: in two
+    // groups at the same offset they share a physical line, and code that
+    // reads one, then the other (`FontId::font`'s switch table, then the
+    // `Font`), loads both lines every time (PG-3, 2026-11-28).
+    let mut related: BTreeMap<usize, Vec<usize>> = BTreeMap::new();
+    for (a, es) in g.edges.iter().enumerate() {
+        if g.kinds[a] != Kind::Rodata {
+            continue;
+        }
+        for &b in es {
+            if g.kinds[b] == Kind::Rodata {
+                related.entry(a).or_default().push(b);
+                related.entry(b).or_default().push(a);
+            }
+        }
+    }
+    let mut group_of: BTreeMap<usize, usize> = BTreeMap::new();
     for (n, _) in order(paged(Kind::Rodata)) {
         let s = &g.nodes[n];
-        let fit = plan.groups.iter().position(|(_, used)| align_up(*used, s.align) + s.size <= RO_GROUP_SIZE);
+        let room = |gi: usize| align_up(plan.groups[gi].1, s.align) + s.size <= RO_GROUP_SIZE;
+        let kin = (s.size <= RELATED_MAX)
+            .then(|| related.get(&n))
+            .flatten()
+            .and_then(|v| v.iter().filter_map(|m| group_of.get(m).copied()).find(|&gi| room(gi)));
+        let fit = kin.or_else(|| {
+            plan.groups.iter().position(|(_, used)| align_up(*used, s.align) + s.size <= RO_GROUP_SIZE)
+        });
         let gi = match fit {
             Some(i) => i,
             None => {
@@ -950,6 +979,7 @@ pub fn pack_cold_sharing(
         let off = align_up(*used, s.align);
         secs.push((n, off));
         *used = off + s.size;
+        group_of.insert(n, gi);
     }
     // Cold code: groups of its own after the constants' (whole pages of
     // executable code), first fit in crate and link order. Of the groups
@@ -2310,6 +2340,34 @@ sections = [".rodata.cst4"]
             let c = real.iter().find(|c| c.name == name).unwrap();
             assert!(c.resident_constants.is_some_and(|n| n >= 24), "{name}: resident_constants");
         }
+    }
+
+    /// PG-3 (2026-11-28): with the firmware at opt-level "z", MIDI under
+    /// Home's title marquee took 3,710 line loads/s instead of 3,280 (rodata
+    /// faults 1,395/s, was 663): `FontId::font`'s switch table (32 B, the
+    /// faces' addresses) went first fit into another group than the
+    /// `Font`s it points to, at the same offset (physical line 15), and
+    /// every glyph loaded both lines in turn. Related small constants now
+    /// share a group when it has room.
+    #[test]
+    fn regress_font_and_its_pointer_table_on_one_line_of_two_groups() {
+        let g = Graph::from_parts(
+            vec![
+                node(".rodata", ".rodata.big", 16_300, 4, Some("a::BIG")),
+                node(".rodata", ".rodata.big2", 16_000, 4, Some("a::BIG2")),
+                node(".rodata", ".rodata.font", 100, 4, Some("b::FONT")),
+                node(".rodata", ".rodata.table", 32, 4, Some("c::TABLE")),
+            ],
+            &[(3, 2)],
+        );
+        let r = Rules::parse("roots = []\n", "t").unwrap();
+        let (p, _) = classify(&g, &r, &[]);
+        let plan = pack(&g, &p, &[], &crates(&g)).unwrap();
+        let group = |n: usize| plan.groups.iter().position(|(secs, _)| secs.iter().any(|&(m, _)| m == n));
+        // First fit would take group 0 (84 B left) for the table, the font
+        // being in group 1.
+        assert_eq!(group(2), Some(1));
+        assert_eq!(group(3), Some(1), "the table joins the font it points to");
     }
 
     /// PG-2b (2026-11-27): a cold section that shares a physical line with
