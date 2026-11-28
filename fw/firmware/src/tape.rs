@@ -101,40 +101,40 @@ fn utf8<'a>(raw: &[u8], b: &'a mut [u8; 128]) -> &'a str {
     core::str::from_utf8(b.get(..n).unwrap_or(&[])).unwrap_or("").trim()
 }
 
-/// The radio's state for the live side: its station, name and item.
+/// The radio's state for the live side: its station, name and item (the
+/// fm task's copy, `fm::TAPE_VIEW`); whether the radio still plays.
 #[inline(never)]
-fn feed_radio(live: &mut Live, khz: &mut u32, ps_hash: &mut u32) -> bool {
-    let mut on = true;
-    crate::fm::with(|r| {
-        let i = r.info();
-        on = matches!(i.phase, orpheus_fm::Phase::Playing | orpheus_fm::Phase::Seeking);
-        if i.khz != *khz && i.khz != 0 {
-            *khz = i.khz;
-            live.station(i.khz);
-        }
-        let rds = r.rds();
-        let h = rds.ps().iter().fold(0x811C_9DC5u32, |h, &b| (h ^ u32::from(b)).wrapping_mul(0x0100_0193));
-        let mut b = [0u8; 128];
-        if h != *ps_hash {
-            *ps_hash = h;
-            live.station_info(utf8(rds.ps(), &mut b), rds.pty());
-        }
-        let it = rds.item();
-        let mut a = [0u8; 128];
-        let source = match it.source() {
-            orpheus_fm::item::Source::RtPlus => Source::RtPlus,
-            orpheus_fm::item::Source::Pattern => Source::Pattern,
-            orpheus_fm::item::Source::None => Source::None,
-        };
-        live.rds(&Rds {
-            generation: it.generation(),
-            running: it.running(),
-            source,
-            title: utf8(it.title(), &mut b),
-            artist: utf8(it.performer(), &mut a),
-        });
+fn feed_radio(live: &mut Live, view: *const crate::fm::TapeView, khz: &mut u32, ps_hash: &mut u32) -> bool {
+    // SAFETY: the tape's place for the view (`run` set it up and clears
+    // the pointer before the arena is reused); read under the critical
+    // section the fm task writes it under.
+    let v = critical_section::with(|_| unsafe { *view });
+    if v.khz != *khz && v.khz != 0 {
+        *khz = v.khz;
+        live.station(v.khz);
+    }
+    let ps = &v.ps[..usize::from(v.ps_len).min(8)];
+    let h = ps.iter().fold(0x811C_9DC5u32, |h, &b| (h ^ u32::from(b)).wrapping_mul(0x0100_0193));
+    let mut b = [0u8; 128];
+    if h != *ps_hash {
+        *ps_hash = h;
+        live.station_info(utf8(ps, &mut b), v.pty);
+    }
+    let it = &v.item;
+    let mut a = [0u8; 128];
+    let source = match it.source() {
+        orpheus_fm::item::Source::RtPlus => Source::RtPlus,
+        orpheus_fm::item::Source::Pattern => Source::Pattern,
+        orpheus_fm::item::Source::None => Source::None,
+    };
+    live.rds(&Rds {
+        generation: it.generation(),
+        running: it.running(),
+        source,
+        title: utf8(it.title(), &mut b),
+        artist: utf8(it.performer(), &mut a),
     });
-    on
+    v.on
 }
 
 /// "Artist – Title" of the song being taped (empty while RDS names none).
@@ -222,6 +222,7 @@ pub async fn run_in_arena(
     arena: &mut [u8],
     srv: &mut crate::media::Server,
     cfg: orpheus_tape::Config,
+    khz: u32,
 ) {
     let split = arena.len().saturating_sub(FUTURES);
     let (main, futs) = arena.split_at_mut(split);
@@ -235,7 +236,7 @@ pub async fn run_in_arena(
             Slot { p: base.add(RUN + CAPTURE + LOOP), len: LEAF },
         ]
     };
-    if in_slot(slots[0], || run(vol, main, srv, cfg, slots)).await.is_none() {
+    if in_slot(slots[0], || run(vol, main, srv, cfg, khz, slots)).await.is_none() {
         crate::rec::tape_note(TapeNote::CardError, "");
     }
 }
@@ -257,6 +258,7 @@ struct Bufs {
     stage_len: usize,
     live: *mut Live,
     card: *mut Option<TCard>,
+    view: *mut crate::fm::TapeView,
     enc: &'static mut [i16],
     read: &'static mut [u8],
     out: &'static mut [u8],
@@ -273,7 +275,8 @@ fn carve(arena: &mut [u8]) -> Option<Bufs> {
     let out = read + READ;
     let live = align(out + MAX_BLOCK_BYTES, core::mem::align_of::<Live>().max(8));
     let card = align(live + core::mem::size_of::<Live>(), core::mem::align_of::<C>().max(8));
-    let stage = align(card + core::mem::size_of::<C>(), 4);
+    let view = align(card + core::mem::size_of::<C>(), core::mem::align_of::<crate::fm::TapeView>().max(4));
+    let stage = align(view + core::mem::size_of::<crate::fm::TapeView>(), 4);
     let stage_len = len.checked_sub(stage)? / CHUNK * CHUNK;
     if stage_len < STAGE_MIN {
         return None;
@@ -288,6 +291,7 @@ fn carve(arena: &mut [u8]) -> Option<Bufs> {
             stage_len,
             live: base.add(live).cast(),
             card: base.add(card).cast(),
+            view: base.add(view).cast(),
             enc: core::slice::from_raw_parts_mut(base.add(enc).cast::<i16>(), BUF_SAMPLES),
             read: core::slice::from_raw_parts_mut(base.add(read), READ),
             out: core::slice::from_raw_parts_mut(base.add(out), MAX_BLOCK_BYTES),
@@ -302,6 +306,7 @@ async fn run(
     arena: &mut [u8],
     srv: &mut crate::media::Server,
     cfg: orpheus_tape::Config,
+    khz0: u32,
     slots: [Slot; 4],
 ) {
     let Some(b) = carve(arena) else {
@@ -311,10 +316,6 @@ async fn run(
         });
         return;
     };
-    let khz0 = crate::fm::with(|r| {
-        let i = r.info();
-        if matches!(i.phase, orpheus_fm::Phase::Playing) { i.khz } else { 0 }
-    });
     if khz0 == 0 || !atj2157_hal::adc::rate_supported(cfg.rate) {
         crate::rec::tape_note(TapeNote::NoCard, "");
         return;
@@ -349,6 +350,11 @@ async fn run(
         }
     };
     place(b.live, || Live::new(cfg, b.stage_len, frames, khz0));
+    // The radio's state, copied in by the fm task from now on.
+    // SAFETY: an aligned slot for it (`carve`), the tape's until the
+    // pointer is cleared below.
+    unsafe { b.view.write(crate::fm::TapeView::new(khz0)) };
+    critical_section::with(|_| crate::fm::TAPE_VIEW.store(b.view, core::sync::atomic::Ordering::Relaxed));
     // SAFETY: written just above; the arena's, for this call.
     let live = RefCell::new(unsafe { &mut *b.live });
     let stage = ArenaStage { p: b.stage, len: b.stage_len };
@@ -357,8 +363,9 @@ async fn run(
     crate::rec::tape_set_phase(RecPhase::Recording);
     let wake: Signal<NoopRawMutex, ()> = Signal::new();
     let end = {
+        let view = b.view.cast_const();
         let capture =
-            in_slot(slots[1], || capture(&live, b.cap, b.stage, b.stage_len, cfg.rate, khz0, &wake));
+            in_slot(slots[1], || capture(&live, b.cap, b.stage, b.stage_len, cfg.rate, khz0, view, &wake));
         let card_loop = in_slot(slots[2], || {
             card_loop(card_slot, vol, &live, &stage, &mut cat, b.read, b.out, slots[3], &wake)
         });
@@ -372,6 +379,9 @@ async fn run(
             .s(t!(b" live="))
             .u(core::mem::size_of::<Live>() as u64);
         w.s(t!(b" card=")).u(core::mem::size_of::<Option<TCard>>() as u64);
+    });
+    critical_section::with(|_| {
+        crate::fm::TAPE_VIEW.store(core::ptr::null_mut(), core::sync::atomic::Ordering::Relaxed);
     });
     let lost = live.borrow().lost_frames();
     let saved = card_slot.as_ref().map_or(0, |c| c.deck.counts.saved);
@@ -405,6 +415,7 @@ async fn run(
 
 /// The capture: each finished DMA half into the live side, the radio's
 /// state with it; the requests (pause, stop).
+#[allow(clippy::too_many_arguments)]
 async fn capture(
     live: &RefCell<&mut Live>,
     ring: *mut u8,
@@ -412,6 +423,7 @@ async fn capture(
     stage_len: usize,
     rate: u32,
     khz0: u32,
+    view: *const crate::fm::TapeView,
     wake: &Signal<NoopRawMutex, ()>,
 ) {
     let rs = crate::rec::fm_settings(rate);
@@ -422,7 +434,7 @@ async fn capture(
     loop {
         match select(cap.next(), REQ.receive()).await {
             Either::First((half, _lost)) => {
-                if capture_half(live, half, stage_p, stage_len, &mut khz, &mut ps, &mut shown) {
+                if capture_half(live, half, stage_p, stage_len, view, &mut khz, &mut ps, &mut shown) {
                     break;
                 }
             }
@@ -454,17 +466,19 @@ async fn capture(
 
 /// One captured half; whether the tape is stopping.
 #[inline(never)]
+#[allow(clippy::too_many_arguments)]
 fn capture_half(
     live: &RefCell<&mut Live>,
     half: &mut [i16],
     stage_p: *mut u8,
     stage_len: usize,
+    view: *const crate::fm::TapeView,
     khz: &mut u32,
     ps: &mut u32,
     shown: &mut orpheus_ui::text::StrBuf<40>,
 ) -> bool {
     let mut l = live.borrow_mut();
-    let on = feed_radio(&mut l, khz, ps);
+    let on = feed_radio(&mut l, view, khz, ps);
     let mut put = |at: usize, bytes: &[u8]| {
         let n = bytes.len().min(stage_len.saturating_sub(at));
         // SAFETY: `at..at + n` is a free part of the stage (`Live::capture`
@@ -581,7 +595,11 @@ pub fn test_command(rest: &[u8]) {
                     }
                 }
             }
-            Some(Cmd::Tape(cfg))
+            let khz = crate::fm::with(|r| {
+                let i = r.info();
+                if matches!(i.phase, orpheus_fm::Phase::Playing) { i.khz } else { 0 }
+            });
+            Some(Cmd::Tape(cfg, khz))
         }
         Some("stop") => Some(Cmd::Stop),
         Some("pause") => Some(Cmd::Pause),

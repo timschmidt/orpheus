@@ -136,7 +136,10 @@ written): nothing ran on it — no `dev` command, no install.
   `Scripted`, built with FM-2's `group_rtplus`/`group_3a`), the library
   updated after a tape, deletes in `/Recordings` journal a removal.
 * Firmware: `tape.rs` (a card-task mode; capture + card loop joined; the
-  RDS item, PS, PTY and tuning read at every DMA half; status through the
+  RDS item, PS, PTY and tuning read at every DMA half from a copy the fm
+  task writes after each poll into the tape's arena under a critical
+  section, `fm::TAPE_VIEW` — the card task runs on the RT executor and may
+  not call `fm::with`, which the first version did; status through the
   recorder's SRAM3 block, flag `TAPE`); `rec.rs` delete reaches the tapes'
   folders (run with `spin`, the card task's future unchanged) and journals
   a removal; developer `tape start [wav|adpcm|flac] [rate] [buffer] | stop
@@ -160,9 +163,9 @@ tape's deepest chain is now below the playback path's. Tag ids are one
 | | PG-3 (`5c5381e9`) | UI-5e |
 |---|---|---|
 | resident | 61,248 B | 61,336 B (budget 61,440) |
-| `.bss` | 146,760 B | 146,768 B (+8: the settings cache's slot) |
-| stack margin | 4,168 B | 4,168 B (13,752 of 17,920; RT worst 8,336 unchanged) |
-| room for code | 93,854 B | 52,161 B (orpheus-tape 16.9 KB, firmware glue, apps, library; per-song work `[cold]`) |
+| `.bss` | 146,760 B | 146,784 B (+24: the settings cache's slot, `fm::TAPE_VIEW`) |
+| stack margin | 4,168 B | 4,200 B (13,720 of 17,920; RT worst 8,336 unchanged) |
+| room for code | 93,854 B | 52,009 B (orpheus-tape 16.9 KB, firmware glue, apps, library; per-song work `[cold]`) |
 | slot | 1,556,480 B | 1,605,632 B |
 | pages | 127 / 55 | 127 / 61 |
 
@@ -207,10 +210,10 @@ expected frames: `radio_menu`, `recorder_menu`, `settings/radio`,
 **Gate** (host): `cargo fmt --all --check` (root and fw), `cargo clippy
 --workspace --all-targets -- -D warnings`, fw `cargo clippy --workspace
 --release -- -D warnings` (also `-p firmware --no-default-features`),
-`cargo test --workspace` (see below), `cargo xtask settings-matrix
+`cargo test --workspace` **2,416 passed, 0 failed, 14 ignored**, `cargo xtask settings-matrix
 --check` (192 settings, 0 errors), `cargo xtask build`, `check-resident`
-(ok, 59 sections), `size --check` (within budgets, room 52,161 B),
-`stack --check` (margin 4,168 B), `cargo xtask test pagelink`, `cargo
+(ok, 59 sections), `size --check` (within budgets, room 52,009 B),
+`stack --check` (margin 4,200 B), `cargo xtask test pagelink`, `cargo
 xtask site --check` (new page `docs/user/tapes.md`; `radio.md`,
 `recorder.md`, `settings.md`, README updated). **Not run**: everything on
 the player (no `dev` command: the player was not handed over).

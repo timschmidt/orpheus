@@ -891,7 +891,9 @@ yet run on the player).** `orpheus-tape` (host crate, no `unsafe`):
   (requests through `rec::REQ`: `Cmd::Tape`, Pause, Resume, Stop). The
   capture (the recorder's `Capture` on the FM input, stereo) and the card
   loop are joined; the RDS item, the station's name and tuning are read
-  from the fm task's `Radio` at every DMA half. Every sizeable future —
+  at every DMA half from the copy the fm task writes after each poll
+  (`fm::TAPE_VIEW`, in the tape's arena, under a critical section: the
+  card task runs on the RT executor and may not call `fm::with`). Every sizeable future —
   the tape's own, the capture's, the card loop's and each card step's —
   is built in place in an arena slot and polled in a frame of its own
   (the first version added 8.4 KB to the card task's `.bss` storage and

@@ -1609,7 +1609,7 @@ impl RadioService for Fw {
                 if self.radio.phase != RadioPhase::Playing {
                     return;
                 }
-                Cmd::Tape(orpheus_tape::Config::from_settings(self))
+                Cmd::Tape(orpheus_tape::Config::from_settings(self), self.radio.khz)
             }
             TapeRequest::Stop => Cmd::Stop,
             TapeRequest::Pause(true) => Cmd::Pause,

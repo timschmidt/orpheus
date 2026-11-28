@@ -522,8 +522,8 @@ pub enum Cmd {
     /// The manual input gain changed (dB from the source's default).
     Gain(i8),
     /// The radio's tape (UI-5e, `crate::tape`): start with these settings
-    /// (Pause, Resume and Stop are the recorder's).
-    Tape(orpheus_tape::Config),
+    /// on this station (kHz; Pause, Resume and Stop are the recorder's).
+    Tape(orpheus_tape::Config, u32),
 }
 
 pub static REQ: Channel<CriticalSectionRawMutex, Cmd, 2> = Channel::new();
@@ -947,7 +947,7 @@ async fn record(
                             adc::set_gain(input.default_gain().0, adc::digital_for(input, g));
                         }
                         Cmd::Arm(n) => ss.set_chain(n.chain),
-                        Cmd::Start { .. } | Cmd::Tape(_) => {}
+                        Cmd::Start { .. } | Cmd::Tape(..) => {}
                         Cmd::Stop | Cmd::Disarm => {
                             if matches!(c, Cmd::Disarm) {
                                 pending = Some(Cmd::Disarm);

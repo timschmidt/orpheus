@@ -4096,10 +4096,10 @@ async fn idle(vol: &mut Volume<'static, Card>, ring: &mut Ring, arena: &mut [u8]
                 speech::end_alone();
                 return Idle::Play(p);
             }
-            Either3::Third(Either::Second(crate::rec::Cmd::Tape(cfg))) => {
+            Either3::Third(Either::Second(crate::rec::Cmd::Tape(cfg, khz))) => {
                 // The radio's tape (UI-5e): the arena is the tape's until
                 // it is over.
-                crate::tape::run_in_arena(vol, arena, srv, cfg).await;
+                crate::tape::run_in_arena(vol, arena, srv, cfg, khz).await;
                 continue;
             }
             Either3::Third(Either::Second(c)) => {
