@@ -334,7 +334,11 @@ the stock firmware. The lead notes the `status` and `dev stats` lines
 
 So the ticks are digital, ≈ 10 per second, independent of the DSP chain,
 the decoder (its output CRC is bit-exact to the PCM ring) and clock
-changes, and absent in digital silence: the suspect is the PCM ring →
+changes, and absent in digital silence. The owner adds: "They definitely
+have the regular but not perfect distribution of bus or IO traffic" —
+so the lead suspect becomes the DAC starving at the hardware FIFO while
+another bus master works (card refills, display DMA, NOR pager loads),
+not the ring wrap. Earlier suspect: the PCM ring →
 DMA → DAC hand-over (the ring wraps ≈ 14 times a second at 44.1 kHz
 stereo 16-bit: a dropped, repeated or zeroed sample block at the wrap or
 at each half's reload would tick at about this rate). Follow-up: AQ-0b.
