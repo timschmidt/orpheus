@@ -104,7 +104,7 @@ fn utf8<'a>(raw: &[u8], b: &'a mut [u8; 128]) -> &'a str {
 /// The radio's state for the live side: its station, name and item (the
 /// fm task's copy, `fm::TAPE_VIEW`); whether the radio still plays.
 #[inline(never)]
-fn feed_radio(live: &mut Live, view: *const crate::fm::TapeView, khz: &mut u32, ps_hash: &mut u32) -> bool {
+fn feed_radio(live: &mut Live, view: *const crate::fm::TapeView, khz: &mut u32, hash: &mut [u32; 2]) -> bool {
     // SAFETY: the tape's place for the view (`run` set it up and clears
     // the pointer before the arena is reused); read under the critical
     // section the fm task writes it under.
@@ -114,13 +114,24 @@ fn feed_radio(live: &mut Live, view: *const crate::fm::TapeView, khz: &mut u32, 
         live.station(v.khz);
     }
     let ps = &v.ps[..usize::from(v.ps_len).min(8)];
-    let h = ps.iter().fold(0x811C_9DC5u32, |h, &b| (h ^ u32::from(b)).wrapping_mul(0x0100_0193));
+    let h = fnv(fnv(FNV0, ps), &[v.pty]);
     let mut b = [0u8; 128];
-    if h != *ps_hash {
-        *ps_hash = h;
+    if h != hash[0] {
+        hash[0] = h;
         live.station_info(utf8(ps, &mut b), v.pty);
     }
     let it = &v.item;
+    // The item only when it changed (the splitter's `rds` is the same for
+    // the same item; converting and copying both names at every half was
+    // a tenth of the tape's time on the player, 2026-11-28).
+    let h = fnv(
+        fnv(fnv(FNV0, &[it.generation(), u8::from(it.running()), it.source() as u8]), it.title()),
+        it.performer(),
+    );
+    if h == hash[1] {
+        return v.on;
+    }
+    hash[1] = h;
     let mut a = [0u8; 128];
     let source = match it.source() {
         orpheus_fm::item::Source::RtPlus => Source::RtPlus,
@@ -135,6 +146,13 @@ fn feed_radio(live: &mut Live, view: *const crate::fm::TapeView, khz: &mut u32, 
         artist: utf8(it.performer(), &mut a),
     });
     v.on
+}
+
+const FNV0: u32 = 0x811C_9DC5;
+
+/// FNV-1a over `bytes`, from `h`.
+fn fnv(h: u32, bytes: &[u8]) -> u32 {
+    bytes.iter().fold(h, |h, &b| (h ^ u32::from(b)).wrapping_mul(0x0100_0193))
 }
 
 /// "Artist – Title" of the song being taped (empty while RDS names none).
@@ -493,13 +511,14 @@ async fn capture(
     let rs = crate::rec::fm_settings(rate);
     let mut cap = Capture::start(&rs, ring).await;
     let mut khz = khz0;
-    let mut ps = 0u32;
+    let mut hash = [0u32; 2];
     let mut shown = orpheus_ui::text::StrBuf::<40>::new();
     loop {
         match select(cap.next(), REQ.receive()).await {
             Either::First((half, _lost)) => {
                 let t0 = embassy_time::Instant::now();
-                let stop = capture_half(live, half, stage_p, stage_len, view, &mut khz, &mut ps, &mut shown);
+                let stop =
+                    capture_half(live, half, stage_p, stage_len, view, &mut khz, &mut hash, &mut shown);
                 count(K_CAPTURE, t0);
                 if stop {
                     break;
@@ -541,11 +560,11 @@ fn capture_half(
     stage_len: usize,
     view: *const crate::fm::TapeView,
     khz: &mut u32,
-    ps: &mut u32,
+    hash: &mut [u32; 2],
     shown: &mut orpheus_ui::text::StrBuf<40>,
 ) -> bool {
     let mut l = live.borrow_mut();
-    let on = feed_radio(&mut l, view, khz, ps);
+    let on = feed_radio(&mut l, view, khz, hash);
     let mut put = |at: usize, bytes: &[u8]| {
         let n = bytes.len().min(stage_len.saturating_sub(at));
         // SAFETY: `at..at + n` is a free part of the stage (`Live::capture`
@@ -677,6 +696,7 @@ async fn card_loop(
     wake: &Signal<NoopRawMutex, ()>,
 ) -> End {
     let Some(card) = card_slot.as_mut() else { return End::CardError };
+    let mut looks = 0;
     loop {
         let (fill, lost) = {
             let l = live.borrow();
@@ -713,11 +733,45 @@ async fn card_loop(
         if let Some(k) = kind {
             count(k, t0);
         }
+        if card.deck.looks != looks {
+            looks = card.deck.looks;
+            log_piece(&card.deck);
+        }
         while let Some(t) = card.deck.take_note() {
             notify(&t, card);
         }
         embassy_futures::yield_now().await;
     }
+}
+
+/// A piece the deck looked at, in the log: `tape: piece song 213450 ms
+/// [start] [end] [unsure] kept|drop=why` (the splitter's results on air).
+#[inline(never)]
+fn log_piece(deck: &Deck) {
+    let Some(p) = deck.looked else { return };
+    let mut l = atj2157_hal::log::LineBuf::new();
+    l.push_str("tape: piece ")
+        .push_str(match p.kind {
+            orpheus_tape::split::Kind::Song => "song ",
+            orpheus_tape::split::Kind::Talk => "talk ",
+            orpheus_tape::split::Kind::Unnamed => "unnamed ",
+        })
+        .push_u32(p.ms.min(u64::from(u32::MAX)) as u32)
+        .push_str(" ms");
+    if p.missed_start {
+        l.push_str(" missed-start");
+    }
+    if p.missed_end {
+        l.push_str(" missed-end");
+    }
+    if !p.confident {
+        l.push_str(" unsure");
+    }
+    match p.dropped {
+        Some(w) => l.push_str(" drop=").push_str(w.name()),
+        None => l.push_str(" kept"),
+    };
+    l.emit();
 }
 
 /// A note of the deck to the UI (with the song it is about).

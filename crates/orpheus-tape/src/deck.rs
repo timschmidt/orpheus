@@ -263,6 +263,37 @@ pub struct Deck {
     tape_only_told: bool,
     /// The tape is over (both sides full).
     pub full: bool,
+    /// The last piece [`Deck::plan`] looked at, and how many it has (the
+    /// firmware's log).
+    pub looked: Option<Looked>,
+    pub looks: u32,
+}
+
+/// A piece the deck looked at: what it was and why it was dropped.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub struct Looked {
+    pub kind: Kind,
+    pub ms: u64,
+    pub missed_start: bool,
+    pub missed_end: bool,
+    pub confident: bool,
+    pub dropped: Option<Why>,
+}
+
+impl Why {
+    #[must_use]
+    pub fn name(self) -> &'static str {
+        match self {
+            Why::Short => "short",
+            Why::Talk => "talk",
+            Why::Paused => "paused",
+            Why::Partial => "partial",
+            Why::Unsure => "unsure",
+            Why::Lost => "lost",
+            Why::Already => "already",
+            Why::TapeFull => "tape-full",
+        }
+    }
 }
 
 impl Deck {
@@ -278,6 +309,8 @@ impl Deck {
             counts: Counts::default(),
             told: [None; NOTES],
             told_n: 0,
+            looked: None,
+            looks: 0,
             tape_only_told: false,
             full: false,
         }
@@ -348,6 +381,15 @@ impl Deck {
     /// its start.
     pub fn plan(&mut self, p: &Piece, lost: bool) -> Plan {
         let why = self.drop_reason(p, lost);
+        self.looks = self.looks.wrapping_add(1);
+        self.looked = Some(Looked {
+            kind: p.kind,
+            ms: self.cfg.ms(p.frames()),
+            missed_start: p.missed_start,
+            missed_end: p.missed_end,
+            confident: p.confident,
+            dropped: why,
+        });
         if let Some(w) = why {
             self.counts.dropped += 1;
             if w == Why::Lost {
