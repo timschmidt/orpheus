@@ -367,7 +367,10 @@ path. Recording the radio is the Radio app's tape (05 §7.3.1, owner
 2026-11-28): the ADC capture goes as PCM into a ring file on the card and
 songs are cut from the ring by RDS and level, then encoded by the card task
 in the background; the capture holds the clock floor the ADC needs, the
-analogue bypass keeps the listening path CPU-free.
+analogue bypass keeps the listening path CPU-free. As built (UI-5e): the
+tape is a mode of the card task like the recorder (`fw tape.rs`, the
+recorder's `Capture` on the FM input); `orpheus-tape` holds everything
+else (05 §7.3.1 "As built (UI-5e)").
 
 ## 6. Indexes on the card
 
@@ -433,6 +436,18 @@ and index rows store locators; exported playlists store paths.
   hundred rows, scanned linearly) until the next scan merges it into
   `library.ydb` and empties it. A journal row whose file no longer exists
   is dropped at that merge.
+* **As built (UI-5e, 2026-11-28)**: `orpheus_library::find_song(lib,
+  store, artist, title)` (`song` for the normalisation; `SONGKEY`, a
+  section of 16-byte rows sorted by the 64-bit key of the normalised
+  pair, searched by halving, candidates confirmed by the track's names;
+  a complete copy preferred), `journal` (`library.add` in
+  `/.orpheus/library`: rows with op, flags, locator, name hash, key,
+  duration, track and the names; a row cut by a power loss ends it;
+  `clear` at the end of every build), `flags::PARTIAL` (16) from
+  `ORPHEUS_PARTIAL=1` (`orpheus_meta::Tags::partial`). Format `VERSION` 2
+  (an older library is rebuilt). Only `find_song` reads the journal; the
+  other queries see a tape after the update the tape asks for when it
+  ends.
 
 ### 6.5 Queue and shuffle
 

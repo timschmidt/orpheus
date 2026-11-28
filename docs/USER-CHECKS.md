@@ -55,6 +55,7 @@ the result and date. "Blocking" entries hold up the package named.
 | 39 | TTS-3b | no | Listen to the screen reader alone and over a song: see §39 below | Continuous speech alone; over music no break inside words | |
 | 40 | AQ-0 | no | Clicks A/B with the lead running commands: FLAC before/after, silence and 1 kHz tone, the vendor DAC bias, the clock held, the DSP off: see §40 below | No clicks in FLAC; report what remains per step | |
 | 41 | FM-2 | no | Which local stations name their songs: the radio on, earphones in, the lead tunes through your stations and reads `fm status` on each: see §41 below | For each station: RT+ yes/no, and whether the song and artist shown match what plays | |
+| 42 | UI-5e | no | Tape 30 minutes of a station you like (Radio › Menu › Record) and listen to the tape: see §42 below | Songs split at their real starts and ends, named right, no song twice, the tape plays in Music as an album | |
 
 ## Template for workers
 
@@ -411,4 +412,32 @@ or the station's radio text when it has no RT+), for the radio mixtapes
 3. Say for each station whether what you hear matches the names, and
    whether they change within about 15 s of a new song starting. A
    station's slogan taken for a song (`src=pattern`) is worth noting too.
+
+## 42. Listen to a radio tape (UI-5e, 2026-11-28)
+
+The Radio app now records like a cassette deck: Menu › Record captures
+everything the radio plays into a buffer on the card and keeps each song
+as its own file, named from what the station sends (RadioText Plus, or
+its radio text), one copy of each song (05 §7.3.1).
+
+1. Earphones in, Radio on a station that names its songs (§41), Menu ›
+   **Record**. The top line shows a red dot and the tape counter; the
+   line under the station the song being taped.
+2. Leave it for 30 minutes or more (the screen may go off; leaving the
+   app does not stop it). Menu › **Stop recording** (or OK held) › Stop.
+3. Music › Albums: the tape is an album named like
+   `2026-11-28 STATION (FM 101.90)`; Files › Recordings › Radio has the
+   same folder with `Tape.m3u8`.
+4. Listen to each song's **start and end**: does it start on the song's
+   first note (not in the DJ's talk before it, not a second late) and end
+   on its last (talk after it cut away)? A cut without a gap (a DJ over
+   the fade, a crossfade) fades over one second: is that acceptable?
+5. Were songs the station played twice kept once? Was a song already in
+   your library from an album skipped ("Already in library")?
+6. Optional: Menu › Recording settings… › Split search *Tighter* or
+   *Looser* if cuts were early or late; Keep *Everything* keeps the talk.
+
+Report per song: start and end right / early / late (by how much), name
+right or not; any song twice; anything that sounded broken (gaps,
+clicks) in the tape or in the radio while taping.
 

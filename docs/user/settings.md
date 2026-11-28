@@ -16,8 +16,8 @@ or changes, Back goes up a level.
 | **Power** | [Power mode](power.md), sleep timer, auto-off, keys when locked (none, volume, volume and playback), battery | Auto-off and low-battery switch-off are **being checked** unplugged |
 | **Date and time** | Time, date, 24-hour clock, date format, time zone, clock correction (seconds a day), set from radio (RDS) | Works; the clock has stopped after some restarts (known issue: set it again) |
 | **Bluetooth** | On/off, device name, reconnect | See [Bluetooth](bluetooth.md). No Output choice: the headphone jack stays on while Bluetooth plays |
-| **Radio** | Region, force mono, seek sensitivity | See [Radio](radio.md) |
-| **Recording** | Source, format, quality, gain, voice activation, auto split, monitor, low cut | See [Recorder](recorder.md); monitor is **in progress** |
+| **Radio** | Region, mono, seek, tapes | [Radio](radio.md), [tapes](tapes.md) |
+| **Recording** | Format, quality, gain, voice activation, auto split, monitor, low cut (the microphone) | See [Recorder](recorder.md); monitor is **in progress** |
 | **USB** | When connected (ask, charge only, file transfer, keyboard, last disk image), read-only card reader, developer channel, keyboard layout, digits from keypad, Enter after code | Works |
 | **Language** | English; Russian and Japanese | English on the player; the others run in the simulator and are **in progress** on the player |
 | **Storage** | Card info, rebuild library, clear caches, check card, format card | The last three are new, **being checked** ([below](#storage)) |

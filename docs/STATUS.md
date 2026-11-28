@@ -41,7 +41,7 @@ of every session. Newest entries first in §3.
 | UI-1, UI-2, UI-3, UI-4 | done (host); running on the player | 457 golden images |
 | AU-1…AU-4, AU-7, AU-8, AU-9 | done (host); on the player: MP3/FLAC/WAV and Speex at 48 MHz, Vorbis at 144 MHz (clock floor), **Opus too slow (fix built, not yet run on the player)** | Opus fix (AU-8, 2026-11-24): Ogg pages above 8 KiB read packet by packet (16 KiB ring); Opus frame code and tables packed in `hot.toml` clusters `opus-celt`/`opus-frame`/`opus-silk` and compacted: decoder alone 61.5 → 0 NOR line loads per CELT frame (emulator + pager replay). Hybrid (SILK + CELT) still pages (~17–52 loads per frame). `status` shows `dec:` (decoder µs and line loads per track) |
 | AU-6 | done (host); **working on the player** | `orpheus-dsp` chain between decoder and DAC, fed by the Sound settings; works on a scratch copy of the decoder output; while any stage is active during playback the clock floor is 96 MHz (EQ + bass + crossfeed: 0 underruns, ≈ 90 % idle). WSOLA not done; Levels meter not wired |
-| AU-12 (directory index, music library) | host done; **firmware wired in (built, not yet run on the player)** | `orpheus-index` + its `card` adapters over `orpheus-fs` (host-tested on FAT32/exFAT images). Files/Music › Folders sorted (Name/Date/Size, hidden per setting), letter jump from the index's letter runs, play queue in listing order. **Music library** (`orpheus-library`) built in the card task's idle loop, Music › Artists/Albums/Songs/Genres/Recently added, Play/Shuffle, Shuffle all from the library, Go to album/artist. Playlists, Favourites: not started. User check 16 |
+| AU-12 (directory index, music library) | host done; **firmware wired in (built, not yet run on the player)**; UI-5e added `find_song` (`SONGKEY`), the journal `library.add` and the `PARTIAL` flag (format version 2) | `orpheus-index` + its `card` adapters over `orpheus-fs` (host-tested on FAT32/exFAT images). Files/Music › Folders sorted (Name/Date/Size, hidden per setting), letter jump from the index's letter runs, play queue in listing order. **Music library** (`orpheus-library`) built in the card task's idle loop, Music › Artists/Albums/Songs/Genres/Recently added, Play/Shuffle, Shuffle all from the library, Go to album/artist. Playlists, Favourites: not started. User check 16 |
 | AU-14 | done (host); **device: Pictures app and album art (built, not yet run on the player)** | `orpheus-img`. Pictures (folders + pictures, list mode), viewer (fit/fill, rotate, next/prev, slideshow), album art made at track open and cached in `/.orpheus/cache/art`. Not done: thumbnail grid, 100 % + pan, wallpaper, delete, per-file rotation memory. User check 14. **UI-PIC (2026-11-28, built, not yet on the player): Pictures opens at `/Pictures`, `/Photos` or `/DCIM` (case-insensitive), Back → Home** |
 | OTP-1, BT-1 | done (host) | `orpheus-otp`, `orpheus-bt` |
 | USB-6 | **built (host + firmware), not yet run on the player** | MMC/CD-ROM and the extent mapper (host, earlier); export rules and `map_file` (`orpheus_usb::msc::image`); firmware `crate::drive` + image personality (`usb image <path> [cd\|disk\|fixed] [ro\|rw]`, `usb image status`); card hand-over as the card reader; read-only always for CD, writable only for `/.orpheus/` images in test mode; `xtask dev usbimage-test` (put → present → read the block device → SHA-256 → detach; `--rw`, `--qemu`). User check 26 |
@@ -62,7 +62,8 @@ of every session. Newest entries first in §3.
 | WEB-3 | **built (host); not yet run against the player** | `orpheus-host` over one async `Transport` (nusb / WebUSB / mock player), flows (backup ×2, first install, restore, recovery) with sector-0 permit and resumable writes, `orpheus-install-web` (wasm), Install page with demo mode, WebUSB + MS OS 2.0 descriptors on the developer interface; `tests/web/install.mjs` Node suite + `--page` pass, `--device` HIL not run. No release published (manifest, payload licences: lead) |
 | WEB-1 | done (host); not published | `cargo xtask site [--check]` → `target/orpheus/site/`; Home, Manual, Developers, Hardware, Changelog, FAQ, Try it and Install (placeholders for WEB-2/WEB-3). Deploy only with repository variable `PAGES_ENABLED=true`. User: review the site |
 | AU-13 | **built; first player run 2026-11-24: capture runs, microphone silent → front-end fix + `rec raw`/`rec width`/`rec mic` (not yet re-run); suite `recorder` screens pass on the player 2026-11-27** | `orpheus-rec` (WAV PCM, IMA ADPCM, FLAC 0–2 encoders; low-cut, AGC, meter, voice activation; names; write-behind ring; the recording session), `atj2157_hal::adc` (vendor capture sequence VERBATIM, DMA ch 6), `firmware::rec` (recording mode of the card task, SRAM3 state after the radio's), developer `rec start/stop/status`. Not built: voice (Opus/Speex) encoders, mic monitoring, pre-record. User check 25 |
-| UI-5b | **built (host + firmware), not yet run on the player** | Recorder app (meters, timer, pause/mark/stop question, gain, menu with source/format/quality/AGC/VOX/split/monitor/low-cut), Recordings… (newest first, play, delete with question); simulator back end over the same session and a fake ADC; 122 goldens, 10 behaviour tests |
+| UI-5b | **built (host + firmware), not yet run on the player** | Recorder app (meters, timer, pause/mark/stop question, gain, menu with format/quality/AGC/VOX/split/monitor/low-cut; Source left with UI-5e), Recordings… (newest first, play, delete with question); simulator back end over the same session and a fake ADC; 122 goldens, 10 behaviour tests |
+| UI-5e (radio mixtapes) | **built (host, simulator, firmware build; not yet run on the player)** (2026-11-28) | `orpheus-tape` (ring on the card, splitter on RDS edges refined at the quietest 20 ms stretch, quiet-gap splitting without RDS, parts, deck rules, one copy per song against the library, names, WAV INFO/id3 and FLAC Vorbis tags with `ORPHEUS_PARTIAL`, `Tape.m3u8` with sides); Radio menu › Record / Stop recording / Pause tape / Recording settings… (keys `0x0704`–`0x070B`, `0x0D51`); `orpheus-library` `find_song`, `SONGKEY`, journal `library.add`, flag `PARTIAL`; firmware `tape.rs` (a card-task mode, its futures in arena slots), `tape start|stop|pause|resume|status`; the Recorder lost Source (`0x0801` retired); user check 42 |
 | UI-8 | **done (host); not yet on the player** | List roll-around in every list (`ListView` + `ListView::step_plain`), Settings › Display › List roll-around (`0x030C`, on by default), held keys stop at the end; Up next/Details keep their view change. User check 26; the on-device journey belongs to VER-7 |
 | USB-W1 (bug) | **fixed and self-recovering (host-tested, built); not yet run on the player** | Root cause: the SETUP read was not cancel-safe (embassy-usb drops it on bus events; the interrupt stayed masked for good) and late stages landed on the next transfer. Drop-safe driver, liveness recovery, watchdog only when recovery cannot help, counters in `STATS` 24–30, soak logs self-recoveries, `xtask dev usb-cancel`. 06 §2.6; user check 28 |
 | VER-10 (static stack) | **tool done (host-tested), gate step; firmware cut from ≥ 30,232 to 22,900 B, then to 16,188 B nested worst case of 22,528 B usable: margin 6,340 B, goal ≥ 4 KiB met (built, not yet run on the player)** | `cargo xtask stack [--check] [--root P]`, `stack.toml`, `budgets.toml stack_static_margin_bytes` = 6,084 B (the measured margin less one 256 B step: a ratchet). Second round: the card task's poll frames (the volume and the decoder no longer move by value; `idle`'s and start-up's children are futures of their own), .bss −512 B. Lead: soak, a Vorbis seek, the Authenticator, card hand-over to USB (session entry 2026-11-25 "VER-10: card task frames") |
@@ -94,6 +95,142 @@ of every session. Newest entries first in §3.
 | FM-2 | **done (host + firmware built); merged with PG-3, in the image on the player (suite `radio` passes); RT+ on air not yet seen** (2026-11-28) | `orpheus-fm`: RadioText Plus (3A, ODA `0x4BD7`, tags in any carrier group; title, artist, album, band; item toggle and running), stable radio text (every character confirmed since the last change), RadioText patterns with slogan learning (8 texts per station), PTY with RDS/RBDS names by Region; `fm status` line `item rtp= pty= item= src= running= title= artist= album= stable= slogans=`; `Rds` 112 → 256 B, the UI's radio text moved to SRAM0; fuzz target `fm_groups`; user check 41 (which stations send RT+) |
 
 ## 3. Session log
+
+### 2026-11-28 — UI-5e: radio mixtapes — the deck in the Radio app, the tape on the card, one copy of each song (worker, no hardware)
+
+Brief: UI-5e (05 §7.3.1, 08 M7) and AU-12's part of it (04 §6.4:
+`find_song`, track flags, the additions journal). Host first, then the
+simulator, then the firmware. **The player was not mine** (the owner may
+be listening; the lead had not handed it over when this entry was
+written): nothing ran on it — no `dev` command, no install.
+
+**Built** (05 §7.3.1 "As built (UI-5e)" has the details):
+
+* `orpheus-tape` (new host crate, no `unsafe`): `live` (AGC, 20 ms
+  levels, stage → `/.orpheus/radio/tape.ring` in 8 KiB chunks, holes when
+  the card stalls), `split` (RDS edges refined to the quietest stretch
+  ≥ 12 dB under the songs within the search windows, 1 s fades without a
+  gap, no-RDS quiet gaps ≥ 0.6 s under −45 dBFS after 90 s, parts, missed
+  starts/ends, pause, pattern merge-back), `deck` (Keep, Partial songs,
+  lost songs, the duplicate rule, sides, notes), `name`, `tags` (WAV
+  `LIST`/`INFO` + `id3 `, FLAC VORBIS_COMMENT, `ORPHEUS_PARTIAL`), `io`
+  (async card side: ring chunks first, extraction steps, look / open /
+  begin steps, finish with tags, journal row and playlist line; card full
+  at 1 MiB + 64 KiB).
+* `orpheus-library` (AU-12): `song` (normalisation: the collation's fold,
+  punctuation and spaces dropped, `&` = "and"; remixes, edits, "feat."
+  stay different), `SONGKEY` section, `find_song` (library + journal,
+  removals cancel library rows, complete copies preferred), `journal`
+  (`library.add`, cleared by every completed build), `flags::PARTIAL`;
+  format `VERSION` 2. `orpheus-meta`: `Tags::partial`.
+* Apps: Radio menu Record / Stop recording / Pause tape / Recording
+  settings… (Format, Quality, Automatic gain, Keep, Partial songs, Tape
+  length, Buffer, Split search); keys `0x0704`–`0x070B` (all but Buffer
+  packed in `0x0D51`, default 646); the deck on the Radio screen (sign and
+  counter, the song taped, notes in toasts and the text line, Stop
+  recording? with Stop focused, Next held pauses). **The Recorder lost
+  Source** (`0x0801` retired; `regress_rec_source_line_in_retired`
+  rewritten: a stored Source is skipped).
+* Simulator: `SimTape` over the firmware's own live and card sides, the
+  scripted station (`set:tapestation=on`: RT+ from the fake tuner's new
+  `Scripted`, built with FM-2's `group_rtplus`/`group_3a`), the library
+  updated after a tape, deletes in `/Recordings` journal a removal.
+* Firmware: `tape.rs` (a card-task mode; capture + card loop joined; the
+  RDS item, PS, PTY and tuning read at every DMA half; status through the
+  recorder's SRAM3 block, flag `TAPE`); `rec.rs` delete reaches the tapes'
+  folders (run with `spin`, the card task's future unchanged) and journals
+  a removal; developer `tape start [wav|adpcm|flac] [rate] [buffer] | stop
+  | pause | resume | status`; library update when a tape ends.
+
+**Firmware RAM and stack** (the work this package spent most time on):
+the first build put the tape's future in the card task's storage (`.bss`
++8,368 B: the linker's "less than 12 KiB left for the stack"); polled from
+the arena it had a 14.7 KB frame in the idle loop (futures built on the
+stack and copied). Now every sizeable future (the tape's, the capture's,
+the card loop's, each card step's) is **built in place** in an arena slot
+(`place`) and polled in its own frame (`poll_at`); `orpheus-tape`'s card
+side is flattened into `Card::work` + small steps, each nested future
+behind `Own` (pinned in its parent, polled out of line, no `unsafe`);
+`Card::start_in`/`shut` and `Extract::begin` write into their slots. The
+tape's deepest chain is now below the playback path's. Tag ids are one
+107-byte constant (small constants are resident: −64 B).
+
+**Numbers** (`cargo xtask build`/`size`/`stack`, PG-3 main → UI-5e):
+
+| | PG-3 (`5c5381e9`) | UI-5e |
+|---|---|---|
+| resident | 61,248 B | 61,336 B (budget 61,440) |
+| `.bss` | 146,760 B | 146,768 B (+8: the settings cache's slot) |
+| stack margin | 4,168 B | 4,168 B (13,752 of 17,920; RT worst 8,336 unchanged) |
+| room for code | 93,854 B | 52,161 B (orpheus-tape 16.9 KB, firmware glue, apps, library; per-song work `[cold]`) |
+| slot | 1,556,480 B | 1,605,632 B |
+| pages | 127 / 55 | 127 / 61 |
+
+Sizes on the host: `Live` 5,352 → (history 1,536 windows, queue 4) ≈
+3.6 KB, `Card` ≈ 3.2 KB, `Deck` ≈ 0.7 KB. The arena: 16 KiB capture ring,
+encoder buffers, `Live`, `Card`, 8 KiB of future slots, the rest (≥ 16
+KiB) the stage; `tape status` reports the stage's peak.
+
+**Tests** (host): `orpheus-tape` 30 (split 9: songs with gaps cut within
+50 ms of the real boundary at lags of 1–7 s and gaps of 0.4–2 s,
+crossfades and talk-over at the edge with fades, jingles / adverts /
+talk, a live set in parts, no-RDS quiet gaps, a pattern song interrupted
+once, a station change and pause, the search windows; tape 8 on FAT32
+images: every format with tags read back by `orpheus-meta`, the audio
+decoded by the project's decoders and checked by `ffprobe`, the
+playlist; sides and a full tape; one copy of each song — a repeat in one
+tape without a library, a remix kept, a song from an album already in
+the library, incomplete then complete (replaced in place, tags and
+number kept), a file deleted outside the player taped again after the
+rescan; the library building Albums/Artists from a tape; ring overrun
+(the song lost, the radio not); a stalled card's hole; card full at
+1 MiB with a clean `fsck.fat`; no clock; settings 9: the differential
+tests of the eight settings and "nothing else"); `orpheus-library`
+`find_song_by_normalised_names_and_the_journal` (300-track card),
+`journal` and `song` units; `orpheus-fm`
+`regress_fake_rt_of_4n_characters_sends_its_end_mark` (fails without the
+fix; row in `docs/regressions.md`); `orpheus-apps` `tape_packed`;
+simulator `tests/tape.rs` 4 (a whole programme: two songs saved, the
+repeat refused, the jingle not a song; pause; the radio stopping the
+tape and the library; leaving the app); recorder/radio/roll/screen-reader
+tests' menu positions updated. Goldens: 22 new `tape_*` (Radio taping in
+talk and in a song, paused, the menu, Recording settings… and its Tape
+length, Stop recording?, "Already in library", Home with the record dot,
+the tape's folder in Recordings, its album in Music; dark/Latin and
+light/CJK; looked at), 16 changed (Radio and Recorder menus, Settings ›
+Radio and › Recording), 12 removed (Recorder `fm`, `source`). Suite
+expected frames: `radio_menu`, `recorder_menu`, `settings/radio`,
+`settings/recording` (masks moved). `effects.toml`: 0x0704–0x070B and
+0x0D51, the host context `radio-tape` (every global entry's `na`),
+0x0801 gone, 0x080A now shows in Settings › Recording.
+
+**Gate** (host): `cargo fmt --all --check` (root and fw), `cargo clippy
+--workspace --all-targets -- -D warnings`, fw `cargo clippy --workspace
+--release -- -D warnings` (also `-p firmware --no-default-features`),
+`cargo test --workspace` (see below), `cargo xtask settings-matrix
+--check` (192 settings, 0 errors), `cargo xtask build`, `check-resident`
+(ok, 59 sections), `size --check` (within budgets, room 52,161 B),
+`stack --check` (margin 4,168 B), `cargo xtask test pagelink`, `cargo
+xtask site --check` (new page `docs/user/tapes.md`; `radio.md`,
+`recorder.md`, `settings.md`, README updated). **Not run**: everything on
+the player (no `dev` command: the player was not handed over).
+
+**Open / for the lead**:
+* The player run of the brief: install (`dev update`), a ≥ 30-minute
+  tape of an RT+ station (FM-2's user check 41 says which), `tape status`
+  during it (stage peak, lost frames), card write rate and CPU (`dev
+  stats`), splits / names / duplicates, then `dev suite` (radio and
+  recorder journeys' frames changed), `/MIDI`, a 15-minute soak. User
+  check 42 (listen to the cuts).
+* Not built: the question before music / the Recorder / a USB personality
+  stops a tape (they stop it, keeping what is finished); queries other
+  than `find_song` reading the journal (the album appears after the
+  update the tape asks for); RBDS genre names in the tag; MP3/Opus tape
+  formats (not built anywhere); the battery-per-hour measurement (M13).
+* The simulated card has 13 MB free: the simulator's tapes run at 16 kHz
+  with a 2-minute buffer (the ring takes at most half the free space).
+* FLAC encoding at opt-level "z" on the player is unmeasured: if
+  extraction falls behind a 15-minute ring, "Tape too short" says so.
 
 ### 2026-11-28 — PG-3: room for code (opt-level "z" with the hot crates "s", more cold code); FM-2 merged and fits (worker, player)
 

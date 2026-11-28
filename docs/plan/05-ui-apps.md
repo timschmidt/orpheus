@@ -597,9 +597,11 @@ order (Move up/down, Remove). Auto-scan asks only when presets exist; its
 stations replace them strongest first and a toast gives the count. Region
 Wide is 65–108 MHz (tuner limit). RDS clock time (group 4A) sets the clock
 when Settings › Date & time › Set from RDS is on (VER-13, 2026-11-26).
-Not built: preset rename (no text entry yet), the menu's Record item and
-recording settings (§7.3.1, package UI-5e; until then the Recorder records
-FM with Source = FM radio), Output (none to choose, §6.4). (Checked against the code 2026-11-27, VER-13: Down is the next
+Not built: preset rename (no text entry yet), Output (none to choose,
+§6.4). The menu's Record, Pause tape and Recording settings… came with
+UI-5e (§7.3.1 "As built (UI-5e)"); the menu reads Save/Remove preset,
+Presets…, Auto-scan, Record (or Stop recording and Pause tape), Recording
+settings…, Force mono, Region, Stop radio. (Checked against the code 2026-11-27, VER-13: Down is the next
 preset, Up the previous; steps and seeks wrap at the region's limits.)
 
 #### 7.3.1 Recording the radio: mixtapes (owner's requirement 2026-11-28)
@@ -808,6 +810,101 @@ gives `item()` (`orpheus_fm::item::Item`), `rtplus()`, `pty()` and
   UI-5e's scripted station adds it with `rds::group_3a` /
   `group_rtplus`.
 
+**As built (UI-5e, 2026-11-28; host, simulator and firmware build; not
+yet run on the player).** `orpheus-tape` (host crate, no `unsafe`):
+
+* **Live side** (`live`): the AGC (the Recorder's chain, on with
+  Automatic gain), 20 ms window levels (half-dB steps, `level`), the
+  splitter, and a RAM **stage** emptied to `/.orpheus/radio/tape.ring` in
+  8 KiB chunks at ring offsets `(frame mod ring frames) × 4` (whole
+  sectors, one sequential stream, wrapping on a chunk boundary). The ring
+  is grown by its first pass (no pre-allocation) to the Buffer setting or
+  half the card's free space if less (at least a minute). A card that
+  stalls longer than the stage leaves a **hole**: new audio is dropped
+  until the stage has drained, counted, and read as silence.
+* **Splitter** (`split`): a piece is a run of one (generation, running)
+  of FM-2's item; names fill in under the same generation. An edge is
+  refined after its search window has passed (Normal: start −8/+3 s,
+  end −3/+8 s, a song-to-song toggle −8/+8 s; Tighter −5/+2, −2/+5;
+  Looser −12/+4, −4/+12): the stretch of windows at least 12 dB under the
+  louder of the two pieces' mean level, the deepest (nearest the edge on
+  a tie), narrowed to the windows within 6 dB of its quietest; the piece
+  before ends where it starts, the next begins where it ends; with none,
+  both cut at the edge with a 1 s fade. No RDS item: a quiet run of
+  ≥ 0.6 s under −45 dBFS after ≥ 90 s cuts. Parts: at `min(15 min, ring −
+  max(ring/8, 20 s))`. The first item RDS names within 30 s of the tape's
+  start or a tune is the one on air (missed start); a tune cuts the piece
+  (missed end); pause drops a piece that ends while paused and marks one
+  that started while paused. A pattern song is held until the next piece
+  has run 45 s, and an interruption ending in its own generation is
+  folded back ("away" time; a pattern song away for half its length is
+  not trusted). History 1,536 windows (30.7 s), queue of 4 pieces.
+* **Deck** (`deck`): Songs only keeps named running items ≥ 45 s;
+  Everything also talk and unnamed pieces ≥ 5 s ("Station – talk
+  HH-MM", file names without the artist part); incomplete pieces only
+  with Partial songs; a piece whose start the ring overwrote is lost
+  ("Tape too short: one song lost"). The duplicate rule as specified
+  (complete replaces incomplete in place: same name, number, tape; the
+  file is written as `….part` and renamed over the old one). Sides by
+  song length (C60/C90/C120 = 30/45/60 min); a song that does not fit on
+  side B ends the tape ("The tape is full").
+* **Card side** (`io`, async over `orpheus-fs`): `Card::work` says what
+  is next — the ring's chunk first, then a step of the song being
+  extracted (4–8 KiB of the ring read, fades, the AU-13 encoder, the
+  encoded bytes written), else the next piece (`look_step`: the deck and
+  the library; `open_step`: the decision and the folder; `begin_step`: the
+  file, its header and FLAC comments); finishing writes the WAV trailer
+  (`LIST`/`INFO` Latin-1, `id3 ` ID3v2.4 UTF-8) or rewrites STREAMINFO
+  (VORBIS_COMMENT after it), appends the journal row and the playlist
+  line (`#EXTM3U`, `#PLAYLIST:`, `# Side A/B`, `#EXTINF:secs,Artist -
+  Title`). Without a library the check also reads the tapes' own folders
+  (`NN Artist - Title.ext`) and the first song says so ("No library yet"
+  toast; "Checking repeats in this tape only until the library is ready"
+  in the text line). Card full: 1 MiB + 64 KiB left stops the tape, the
+  song being written deleted, finished songs kept.
+* **Names and tags**: as specified; the folder gets ` 2`, ` 3`… for a
+  second tape of the same name, `Tape STATION (FM …)` without a clock;
+  Genre = the PTY's RDS name (RBDS names not used for the tag yet).
+* **Library** (AU-12 part): `find_song` over a new `SONGKEY` section
+  (16-byte rows: FNV-1a of the normalised artist and title, the
+  locator; candidates confirmed against the track's own names) and the
+  journal `library.add` (adds, removals; emptied by the next completed
+  build); normalisation folds as the collation does (ё = е), drops
+  punctuation and spaces, reads `&` as "and"; track flag `PARTIAL` (16)
+  from `ORPHEUS_PARTIAL=1` (Vorbis, TXXX, APE). Library `VERSION` 2.
+  Queries other than `find_song` do not read the journal: the deck asks
+  for a library update when the tape ends, and the album appears then.
+* **UI**: the Radio screen's top line shows the record (or pause) sign
+  and the counter where the preset number is; the text line the sign and
+  "Artist – Title", "recording" or "paused", or for 6 s the deck's last
+  note with its song (the toast says the short form: "Already in
+  library", "Copy replaced", "One song lost", "Side B", "The tape is
+  full", "No library yet", "Card full", "Card error"). OK held asks "Stop
+  recording?" (Stop focused); Next held pauses. Status bar: the record
+  dot and the station. Recording settings… is a sub-menu (Buffer offers 2,
+  5, 10, 15, 20, 30, 45, 60 min; Settings › Radio every minute). Keys
+  `0x0704`–`0x070B`, all but Buffer packed in `0x0D51` (default 646:
+  FLAC, 44.1 kHz, C90, Normal). Music, the Recorder or a USB personality
+  stop the radio and the tape with it, **without** asking (not built:
+  the question).
+* **Firmware**: `tape.rs`, a mode of the card task beside `rec`
+  (requests through `rec::REQ`: `Cmd::Tape`, Pause, Resume, Stop). The
+  capture (the recorder's `Capture` on the FM input, stereo) and the card
+  loop are joined; the RDS item, the station's name and tuning are read
+  from the fm task's `Radio` at every DMA half. Every sizeable future —
+  the tape's own, the capture's, the card loop's and each card step's —
+  is built in place in an arena slot and polled in a frame of its own
+  (the first version added 8.4 KB to the card task's `.bss` storage and
+  a 14.7 KB stack frame); the arena holds the 16 KiB capture ring, the
+  stage (the rest, ≥ 16 KiB), `Live`, `Card`, the encoder's buffers. The
+  UI reads the tape through the recorder's SRAM3 block (flag `TAPE`;
+  `name` the song or a note's song). Developer: `tape start [format]
+  [rate] [buffer]`, `tape stop|pause|resume|status`. Deletes in
+  Recordings… now reach the tapes' folders and append a journal removal.
+* **Simulator**: `set:tapestation=on` puts a scripted station on 101.90
+  (talk, two songs, a jingle, talk, the first song again; RT+ 2.5 s late
+  through the fake tuner's `Scripted`), `set:tapestall=MS`.
+
 ### 7.4 Bluetooth
 
 The fitted module is an audio transmitter (06 §4): this app sends audio out.
@@ -878,10 +975,12 @@ YM03 has none (01 §2, U-AUD-4), so Source is Microphone or FM radio and a
 stored Line-in reads as Microphone; the developer command keeps `rec start
 line` for probing. Not built: split on mark,
 rename, pre-record, the 2 GiB split, monitoring on the device.
-**Planned change (2026-11-28, package UI-5e):** Source and its FM radio
-choice leave the Recorder (key `0x0801` retired; a stored FM reads as
-Microphone); the FM capture path, its stereo Quality and the FM file
-naming move to the Radio's tape (§7.3.1).
+**Changed (UI-5e, 2026-11-28):** Source and its FM radio choice left the
+Recorder (key `0x0801` retired: a stored FM reads as Microphone; the
+developer command keeps `rec start fm`); the FM capture is the Radio's
+tape (§7.3.1). The menu reads Format, Quality, Automatic gain, Voice
+activation, Auto split, Monitor, Low-cut, Recordings…; Recordings… lists
+the tapes' folder `Radio` too and deletes their songs.
 
 **Acceptance**: state machine incl. pause, mark, split, card-full (stops and
 saves cleanly at 1 MiB free) and card-removed; file validity checked with
