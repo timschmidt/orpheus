@@ -225,6 +225,25 @@ pub fn vendor_bias(vendor: bool) {
     }
 }
 
+/// `DAC_FIFOSTA` (AQ-0b probe): `[4:0]` sample pairs the FIFO0 has room
+/// for (16 = empty: 24 bits × 32 levels [DS] §8.1.4.3).
+#[must_use]
+pub fn fifo_status() -> u32 {
+    FIFOSTA.read()
+}
+
+/// `DAC_FIFO0_CNT` (`+0x20`, [DS] §8.1.4.9): `[15:0]` samples (pairs) out
+/// of FIFO0 since its enable; enabled by the first call.
+#[must_use]
+pub fn fifo_count() -> u32 {
+    let c = r(0x20);
+    let v = c.read();
+    if v & (1 << 16) == 0 {
+        c.write(1 << 16);
+    }
+    v & 0xFFFF
+}
+
 /// `DAC_BIAS` (developer status).
 #[must_use]
 pub fn bias() -> u32 {

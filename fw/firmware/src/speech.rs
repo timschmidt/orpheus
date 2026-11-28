@@ -122,6 +122,47 @@ pub(crate) fn gains() -> Gains {
     Gains::of(g & 0xF, MusicMode::from_index(g >> 4))
 }
 
+/// The last speech-alone session's samples in three places (AQ-0b,
+/// developer `ui speech` `tap=`): as taken from the speech ring
+/// (pre-mixer), as written to the PCM ring (post-mixer), as the DMA played
+/// them (each finished half read back from the ring before the writer
+/// reuses it, the last one up to the DMA's place; `audio/speech.rs`):
+/// count and CRC-32 state (`orpheus_proto::hash::crc32_update` from `!0`
+/// over the 16-bit samples little-endian; the played CRC over the first
+/// `post` frames only), zero samples written and played, and the frames
+/// the old clearing silenced before the DMA played them.
+pub(crate) static TAP: [AtomicU32; 9] = [const { AtomicU32::new(0) }; 9];
+/// AQ-0b diagnostic (developer `speech old-clear on|off`): the card task
+/// clears ahead of the writer as before the fix.
+pub(crate) static OLD_CLEAR: AtomicBool = AtomicBool::new(false);
+pub(crate) const T_PRE_N: usize = 0;
+pub(crate) const T_PRE_CRC: usize = 1;
+pub(crate) const T_POST_N: usize = 2;
+pub(crate) const T_POST_CRC: usize = 3;
+pub(crate) const T_PLAYED_N: usize = 4;
+pub(crate) const T_PLAYED_CRC: usize = 5;
+pub(crate) const T_POST_ZERO: usize = 6;
+pub(crate) const T_PLAYED_ZERO: usize = 7;
+pub(crate) const T_CLOB: usize = 8;
+
+pub(crate) fn tap_add(i: usize, v: u32) {
+    TAP[i].store(TAP[i].load(Ordering::Relaxed).wrapping_add(v), Ordering::Relaxed);
+}
+
+/// One sample into a tap's count and CRC.
+pub(crate) fn tap(n: usize, crc: usize, v: i16) {
+    tap_add(n, 1);
+    let c = orpheus_proto::hash::crc32_update(TAP[crc].load(Ordering::Relaxed), &v.to_le_bytes());
+    TAP[crc].store(c, Ordering::Relaxed);
+}
+
+/// A new session: every count and CRC afresh.
+pub(crate) fn tap_reset() {
+    for (i, t) in TAP.iter().enumerate() {
+        t.store(if matches!(i, T_PRE_CRC | T_POST_CRC | T_PLAYED_CRC) { u32::MAX } else { 0 }, Ordering::Relaxed);
+    }
+}
+
 /// The ring's reading side (the card task's only; `audio/speech.rs`).
 pub(crate) struct RingSource {
     tail: u32,
@@ -172,6 +213,9 @@ impl mix::Source for RingSource {
             core::ptr::read_volatile((&raw const SAMPLES).cast::<i16>().add(self.tail as usize % RING))
         };
         self.tail = self.tail.wrapping_add(1);
+        if !self.paced {
+            tap(T_PRE_N, T_PRE_CRC, v);
+        }
         if self.tail.wrapping_sub(end) == 0 || self.tail % 64 == 0 {
             self.publish();
         }
@@ -244,6 +288,12 @@ impl SpeechService for FwSpeech {
     }
 }
 
+/// Developer `ui say TEXT` (AQ-0b): the text into the queue as the reader
+/// would say it (its settings, the reader on or off).
+pub fn say(text: &str) {
+    FwSpeech.say(text);
+}
+
 /// Something was queued: the speech task works, the clock goes to the
 /// speech floor (Automatic only).
 fn started() {
@@ -301,6 +351,15 @@ pub fn status_reply() {
             (b" rendered=", RENDERED.load(Relaxed)),
         ] {
             r.s(k).u(u64::from(v));
+        }
+        // AQ-0b: pre n/crc, post n/crc, played n/crc, zeros post/played,
+        // frames the old clearing silenced.
+        r.s(b" tap=");
+        for (i, t) in TAP.iter().enumerate() {
+            if i > 0 {
+                r.s(b"/");
+            }
+            r.h(t.load(Relaxed));
         }
         r.s(b" said=").s(said.as_str().as_bytes());
     });

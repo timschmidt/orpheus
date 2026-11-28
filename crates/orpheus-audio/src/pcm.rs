@@ -163,6 +163,37 @@ impl Book {
         back
     }
 
+    /// The writer's place as an absolute frame (`written · half + fill`;
+    /// ring frame = this modulo two halves).
+    #[must_use]
+    pub fn abs(&self) -> u32 {
+        self.written.wrapping_mul(self.half).wrapping_add(self.fill)
+    }
+
+    /// The ring frames to silence ahead of the writer so that a writer
+    /// that falls behind lets the DMA play silence, not the ring's previous
+    /// lap (speech alone, TTS-3): absolute frames `from..to`, from the
+    /// writer (or `cleared`, the end of what an earlier call silenced) up to
+    /// one half ahead of it **but never past the DMA's place one lap on**
+    /// (`played · half + at + 2 · half`): beyond that the ring holds frames
+    /// written and not yet played. Empty (`from >= to`) when there is
+    /// nothing to do.
+    ///
+    /// Regression (AQ-0b, 2026-11-28): the span was the writer's next half
+    /// alone. A writer more than a half ahead of the DMA (the normal case:
+    /// the speech renders far faster than it plays) then silenced the rest
+    /// of the half the DMA was playing: 64–96 ms of every 96 ms half at
+    /// 16 kHz — the owner's "too choppy to discern words".
+    #[must_use]
+    pub fn stale_span(&self, r: Reading, cleared: u32) -> (u32, u32) {
+        let a = self.abs();
+        let from = if cleared.wrapping_sub(a) as i32 > 0 { cleared } else { a };
+        let ahead = a.wrapping_add(self.half);
+        let lap = r.played.wrapping_mul(self.half).wrapping_add(r.at).wrapping_add(2 * self.half);
+        let to = if lap.wrapping_sub(ahead) as i32 > 0 { ahead } else { lap };
+        (from, to)
+    }
+
     /// At a half boundary, after the wait for room: [`Self::look`], then,
     /// when the DMA is past the half the writer starts next, the writer
     /// skips to the half after the DMA's (the next half then waits for a
@@ -469,5 +500,80 @@ mod tests {
         let mut b = Book::new(HALF);
         b.written = 1;
         assert_eq!(b.rewind(at(2, 5), 0), 0);
+    }
+
+    /// The span the firmware cleared before AQ-0b: the writer's next half
+    /// (from what was cleared before), whatever the DMA's place.
+    fn old_span(b: &Book, cleared: u32) -> (u32, u32) {
+        let a = b.abs();
+        let from = if cleared.wrapping_sub(a) as i32 > 0 { cleared } else { a };
+        (from, a.wrapping_add(HALF))
+    }
+
+    /// Frames of `from..to` that the DMA has still to play from what the
+    /// writer wrote (ring frames between the DMA and the writer).
+    fn clobbered(b: &Book, r: Reading, (from, to): (u32, u32)) -> u32 {
+        let dma = r.played * HALF + r.at;
+        let mut n = 0;
+        let mut p = from;
+        while to.wrapping_sub(p) as i32 > 0 {
+            // Ring frame p holds written, unplayed speech when it equals a
+            // frame of dma..writer modulo the ring.
+            let ring = 2 * HALF;
+            let q = dma + (p.wrapping_sub(dma) % ring);
+            if q < b.abs() {
+                n += 1;
+            }
+            p += 1;
+        }
+        n
+    }
+
+    /// Regression (AQ-0b, 2026-11-28; speech alone "too choppy to discern
+    /// words" on the player, `late=0`): with the writer two halves ahead of
+    /// the DMA (the speech task renders far faster than the 16 kHz DAC
+    /// plays), the firmware silenced "one half ahead of the writer" — the
+    /// ring half the DMA was playing. Its rest (here 1,336 of 1,536 frames,
+    /// 84 ms) went out as silence; every half the same.
+    #[test]
+    fn regress_speech_alone_cleared_the_half_being_played() {
+        let mut b = Book::new(HALF);
+        // The writer full: halves 0 and 1 played, 2 and 3 written; the DMA
+        // 200 frames into half 2.
+        b.written = 4;
+        b.fill = 0;
+        let r = at(2, 200);
+        let cleared = 4 * HALF;
+        assert_eq!(clobbered(&b, r, old_span(&b, cleared)), HALF - 200, "the bug: the half being played");
+        let s = b.stale_span(r, cleared);
+        assert_eq!(clobbered(&b, r, s), 0);
+        // Stale is only what the DMA already played of its half (200
+        // frames, ring 0..200): the writer's next frames.
+        assert_eq!(s, (4 * HALF, 4 * HALF + 200));
+    }
+
+    #[test]
+    fn stale_span_never_clears_written_frames_and_covers_what_a_late_writer_leaves() {
+        // Every writer place and DMA place with headroom 0..=2 halves.
+        for written in 2..6u32 {
+            for fill in [0, 1, 700, HALF - 1] {
+                let mut b = Book::new(HALF);
+                b.written = written;
+                b.fill = fill;
+                let a = b.abs();
+                for dma in (a.saturating_sub(2 * HALF - 1)..=a).step_by(97) {
+                    let r = at(dma / HALF, dma % HALF);
+                    for cleared in [0, a, a + 300, a + HALF] {
+                        let s = b.stale_span(r, cleared);
+                        assert_eq!(clobbered(&b, r, s), 0, "w={written} f={fill} dma={dma} c={cleared}");
+                        // What the DMA reaches before the writer (up to one
+                        // half on) is silenced, now or before (`cleared`).
+                        let need = (dma + 2 * HALF).min(a + HALF);
+                        assert_eq!(s.1, need, "w={written} f={fill} dma={dma} c={cleared}");
+                        assert_eq!(s.0, cleared.max(a));
+                    }
+                }
+            }
+        }
     }
 }

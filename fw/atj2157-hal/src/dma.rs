@@ -243,6 +243,12 @@ pub fn clear(n: usize) -> u32 {
     u32::from(mine & (1 << n) != 0) | (u32::from(mine & (1 << (n + 16)) != 0) << 1)
 }
 
+/// Channels whose start bit is set (bit n: channel n busy; AQ-0b probe).
+#[must_use]
+pub fn busy_mask() -> u32 {
+    (0..CHANNELS).fold(0, |m, n| m | ((ch_reg(n, 0x04).read() & 1) << n))
+}
+
 #[must_use]
 pub fn pending() -> u32 {
     DMAIP.read()

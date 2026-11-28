@@ -17,7 +17,10 @@ use super::{DAC_CH, DmaCh, HALF, PCM_ADDR, PCM_FRAMES, PLAYED, PcmOut, RATE, dac
 use core::sync::atomic::Ordering;
 use orpheus_tts::mix::{self, Mixer, Source};
 
-use crate::speech::{ALONE, DUCK, LATE, RT_WAKER, RT_WANTED, RingSource};
+use crate::speech::{
+    ALONE, DUCK, LATE, OLD_CLEAR, RT_WAKER, RT_WANTED, RingSource, T_CLOB, T_PLAYED_CRC, T_PLAYED_N, T_PLAYED_ZERO, T_POST_CRC,
+    T_POST_N, T_POST_ZERO, TAP, tap, tap_add, tap_reset,
+};
 
 /// Frames written before the alone DAC starts (32 ms at 16 kHz).
 const START: u32 = 512;
@@ -100,18 +103,62 @@ fn put(out: &mut PcmOut, f: u32) -> bool {
     out.book.wrote()
 }
 
-/// Silence the ring from the writer to one half ahead (what the DMA plays
-/// if the speech is late), once per frame.
+/// Silence the ring from the writer up to one half ahead (what the DMA
+/// plays if the speech is late), but not past the DMA's place one lap on
+/// (`Book::stale_span`; AQ-0b, 2026-11-28: the whole half ahead of a
+/// writer more than a half ahead was the half being played), once per
+/// frame.
 fn clear_ahead(rt: &mut Rt) {
-    let a = abs(&rt.out);
-    let to = a.wrapping_add(HALF as u32);
-    let mut c = if rt.clear_to.wrapping_sub(a) as i32 > 0 { rt.clear_to } else { a };
+    let r = PcmOut::reading();
+    let (mut c, to) = if OLD_CLEAR.load(Ordering::Relaxed) {
+        // AQ-0b diagnostic: the span before the fix, and the frames of it
+        // the DMA had still to play (`ui speech` `clob=`).
+        let a = abs(&rt.out);
+        let from = if rt.clear_to.wrapping_sub(a) as i32 > 0 { rt.clear_to } else { a };
+        let to = a.wrapping_add(HALF as u32);
+        let lap = r.played.wrapping_mul(HALF as u32).wrapping_add(r.at).wrapping_add(PCM_FRAMES as u32);
+        if to.wrapping_sub(lap) as i32 > 0 && to.wrapping_sub(from) as i32 > 0 {
+            let first = if from.wrapping_sub(lap) as i32 > 0 { from } else { lap };
+            tap_add(T_CLOB, to.wrapping_sub(first));
+        }
+        (from, to)
+    } else {
+        rt.out.book.stale_span(r, rt.clear_to)
+    };
+    if to.wrapping_sub(c) as i32 <= 0 {
+        return;
+    }
     while to.wrapping_sub(c) as i32 > 0 {
-        // SAFETY: ahead of the writer, inside the ring.
+        // SAFETY: ahead of the writer and short of the DMA's next lap,
+        // inside the ring.
         unsafe { core::ptr::write_volatile(ring_at(c), 0) };
         c = c.wrapping_add(1);
     }
     rt.clear_to = to;
+}
+
+// ------------------------------------------------------- AQ-0b: the tap
+
+/// The frames the DMA finished since the last look (whole halves; at the
+/// end also the current one up to its place), read back from the ring:
+/// what it played.
+fn tap_played(end: bool) {
+    let r = PcmOut::reading();
+    let mut upto = r.played.wrapping_mul(HALF as u32);
+    if end {
+        upto = upto.wrapping_add(r.at);
+    }
+    let post = TAP[T_POST_N].load(Ordering::Relaxed);
+    let mut f = TAP[T_PLAYED_N].load(Ordering::Relaxed);
+    while upto.wrapping_sub(f) as i32 > 0 && post.wrapping_sub(f) as i32 > 0 {
+        // SAFETY: a read inside the ring.
+        let v = unsafe { core::ptr::read_volatile(ring_at(f)) } as u16 as i16;
+        tap(T_PLAYED_N, T_PLAYED_CRC, v);
+        if v == 0 {
+            tap_add(T_PLAYED_ZERO, 1);
+        }
+        f = f.wrapping_add(1);
+    }
 }
 
 /// A stop while the DAC plays speech: what is queued beyond `MARGIN`
@@ -171,6 +218,7 @@ pub(super) fn alone() -> bool {
             unsafe { core::ptr::write_volatile(ring_at(k), 0) };
         }
         rt.clear_to = PCM_FRAMES as u32;
+        tap_reset();
         dac::set_rate(mix::RATE);
         rt.mix.reset();
         ALONE.store(true, Ordering::Relaxed);
@@ -185,12 +233,19 @@ pub(super) fn alone() -> bool {
         }
         rt.src.drop_stopped();
     }
+    if rt.out.running {
+        tap_played(false);
+    }
     let g = crate::speech::gains();
     loop {
         if rt.out.running && rt.out.book.full(PLAYED.load(Ordering::Acquire)) {
             break;
         }
         let Some(s) = rt.mix.alone(g, &mut rt.src) else { break };
+        tap(T_POST_N, T_POST_CRC, s);
+        if s == 0 {
+            tap_add(T_POST_ZERO, 1);
+        }
         let v = u32::from(s as u16);
         if put(&mut rt.out, v | v << 16) && rt.out.running {
             let r = PcmOut::reading();
@@ -240,6 +295,7 @@ pub(super) fn end_alone() {
     }
     let rt = rt();
     if rt.out.running {
+        tap_played(true);
         // SAFETY: channel 5 is this module's parent's; the alone output
         // owns it while `ALONE` was set.
         unsafe { DmaCh::steal(DAC_CH) }.abort();
