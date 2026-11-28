@@ -89,6 +89,11 @@ stack_bytes = 12288             # 12 KiB
 # Books' file closes, the authenticator's HMAC, PIN change and code, the
 # UI built in place (STATUS 2026-11-27 "BOOK-1/2: Books on by default").
 # Budget unchanged.
+# 2026-11-28 (PG-3, opt-level "z" with FM-2 merged): measured 4,168 B
+# (13,752 B nested worst case of 17,920 B usable; FM-2's .bss +160 B took
+# one 256 B step). "z" moved frames: `Rows::default` copies a constant,
+# the shell's menu, sheet rebuild and global reactions are out of line.
+# Budget unchanged.
 stack_static_margin_bytes = 4096
 # Firmware partition in the dual-boot layout (slot A): the whole "YFW1"
 # image (header sector, resident image, page store).
@@ -105,9 +110,10 @@ rodata_pages = 64
 # --check` fails below this): the code window's free bytes plus the
 # `[cold]` code pagelink brought back into it (capped by the rodata
 # window's free bytes), i.e. what new code that must stay in the code
-# window can take. Main `17e1d610` had 250 B + ≈ 0 (128/128 pages, rodata
-# 63/64) and FM-2 did not fit. PG-3 measured 93,510 B (code free 8,194,
-# [cold] back 85,316, rodata free 99,228); with FM-2 merged: see STATUS.
+# window can take. Main `17e1d610` had ≈ 0.3 KB (128/128 pages, 250 B
+# free, rodata 63/64) and FM-2 did not link. PG-3 with FM-2 merged:
+# 93,854 B (code window free 8,210, [cold] code back 85,644, rodata
+# window free 94,597; STATUS 2026-11-28 "PG-3").
 # `xtask build` warns below 32 KiB; a package that needs this lowered
 # says what it cut or why not in the same commit.
 code_room_min_bytes = 16384

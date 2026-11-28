@@ -23,10 +23,10 @@ manual_is_multiple_of = "allow"
 orpheus-proto = { path = "../crates/orpheus-proto" }
 
 # PG-3 (2026-11-28): "z" for everything but the crates below, which keep
-# "s". Measured (`cargo xtask build`, `xtask size`): paged code 1,267,586 →
-# 1,168,188 B (-99 KB; the firmware crate -18 KB, apps -10, Books -14, UI
-# -12, img -7, games -5, USB -6, fs -4), constants unchanged, the "s"
-# crates' code byte-identical. Generic code is compiled in the crate that
+# "s". Measured (`cargo xtask build`, `layout.json`): paged code 1,237,278
+# → 1,142,330 B with FM-2 merged (the firmware crate -17 KB, apps -10,
+# Books -14, UI -12, img -7, games -5, USB -6, fs -4), constants
+# unchanged, the "s" crates' code byte-identical. Generic code is compiled in the crate that
 # instantiates it: the firmware crate's "z" is what shrinks apps, UI and
 # Books, so "z" for those crates alone saved 4 KB (PG-1: 14.6 KB). Fat LTO
 # runs one pipeline at the root's level, whose inline threshold ("z": 5)
@@ -35,11 +35,12 @@ orpheus-proto = { path = "../crates/orpheus-proto" }
 # `minsize`, which caps it at 5 again), and `-enable-machine-outliner=
 # never` keeps "z" from outlining (shared fragments would scatter the
 # clusters' lines and hide frames from `xtask stack`). Measured and not
-# kept: everything "z" (code -215 KB, but the hot crates changed and the
-# resident image +12 KB, over budget: `nor::program_page`'s
-# `copy_from_slice` out of line, its panic path and `core::fmt` resident);
-# "z" with the outliner (-169 KB; the outlined fragments of resident code
-# resident too).
+# kept: everything "z" with the outliner, its default (code -215 KB, but
+# the hot crates changed and the resident image +12 KB, over budget:
+# `nor::program_page`'s `copy_from_slice` out of line, its panic path and
+# `core::fmt` resident); these "s" crates and the outliner (-169 KB; the
+# outlined fragments of resident code resident too); `-enable-machine-
+# outliner=always` with all "s" (-11 KB).
 [profile.release]
 opt-level = "z"
 lto = "fat"

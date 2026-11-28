@@ -22,6 +22,7 @@ of every session. Newest entries first in §3.
 | T-3, PG-1 | done | pagelink, PagerCore, check-resident; demand paging on the player (8 KiB pages, 1 KiB lines) |
 | PG-2 | **done; on the player** (U-MEM-2, U-DWT-2 answered); speech and, since BOOK-1/2 (2026-11-27), Books in the default image | Cold code runs from the rodata window, which spans all of SRAM3's aliases (48 → 64 pages; MPU region 7 grants SRAM3's RAM half, the stack guard becomes a canary + DWT watchpoint); a trampoline runs an instruction whose constant shares its physical line (`orpheus_pager::bounce`); `resident.toml` `[bin.firmware.cold]`. Player checks in the session entry; U-MEM-2 (SRAM3 execution) is the first |
 | PG-2b | **built (host + firmware); causes measured on the player (`bdebff77`); the fixed image is not on the player** (a PG-2 image cannot install another by USB or card: `dev stage` + `dev reset`, owner's OK) | Update data path never cold (SHA-256 round loop straddled its constants' line: 2.5 KB/s, watchdog in the read-back); cold placement pads to a clear line, conflicts back first; synth per-piece constants resident (`hot.toml resident_constants`); cluster `settings-get`; status `clk=`/`cpu=`, `dev stats` names Max; `dev update --stop-after`, `prof --during update` (session entry 2026-11-27 "PG-2b") |
+| PG-3 | **done; on the player** (2026-11-28) | Room for code: release opt-level `"z"` with the hot crates `"s"` (`-inline-threshold=50`, outliner off; paged code −95 KB), more `[cold]` code, room for code printed by `xtask build` and floored by `size --check` (`code_room_min_bytes` 16 KiB); with FM-2: **93,854 B** of room (was ≈ 0.3 KB). Related small constants share a rodata group; `xtask stack` resolves `"z"`'s literal-register calls and jump tables. MIDI, card reader, idle, suite 30/30 and soak on the player (session entry 2026-11-28 "PG-3") |
 | T-6 | started | Rust NOR payload `fw/payloads/norprog` (erase/program, full-layout guard); ymon and nordump still the reference repo's C payloads. **Stage 2 slot fallback installed and crash-tested on the player (2026-11-24)** (`orpheus_proto::boot::decide`; 964 B; lead's `install-stage2` + crash test: session entry 2026-11-24 "T-6 (stage2)") |
 | T-8 | **built (host + firmware), not yet run on the player** | PC sampler (T2, level 0) and pager fault log into the 2 KiB profiler block at `0x307000` (SRAM3), `prof pc\|faults on\|burst`, `prof off\|status`; `cargo xtask dev prof --pc\|--faults S [--during "soak --replay F"] [--only TEXT] [--update-hot NAME]`, `cargo xtask prof DIR`; reports in `target/orpheus/prof/<stamp>/`. Resident +656 B. User/lead check: U-TMR-1 and the Pictures-while-playing profile (session entry 2026-11-25 "T-8") |
 | AU-PERF | **built (host + firmware), not yet run on the player** | Playback per block out of the large async functions (`play_block` + small named functions, `Apart` poll boundaries, `orpheus_audio::pcm::Feeder`), codecs' `decode` not inlined, DSP stage mask kept, clusters `mp3-frame` 11 + `play-block` 15 + `play-fill` 6 = 32 lines (no shared physical line; `fits_with` check), 53 % of the measured fault loads in that set or gone; stack on the playback wake-up 6.6 → 1.5 KB; soft I2C timed on T0 (true 100 kHz, was ≈ 30 kHz: sample ≈ 2.7 → 1.0 ms), `acc bus`. Lead: profiles and checks in the session entry 2026-11-25 "AU-PERF"; U-I2C-1. **Up next titles: `seek_dir` per cluster (3,507 → 7 steps per title on 128 KiB exFAT), window keeps its titles (built, not yet run on the player)**: session entry 2026-11-25 "AU-PERF: Up next titles cheap". **Chore budgets: every chore runs only when the headroom less a decoder margin covers its measured need, splittable ones stop at the budget (`orpheus_audio::chore`, host model; built, not yet run on the player)**: session entry 2026-11-25 "AU-PERF: chore budgets". **Listing pieces reopen the index file from its entry (no path walk after `job:index`), the need counts a piece's fixed cost (built, not yet run on the player)**: session entry 2026-11-25 "AU-PERF: listing pieces reopen the index file" **The 55 ms `serve` block: precise `ub=` labels (`ub=serve:picture`, `job:rows`, `req:skip`, …), DAC start forgets the candidate, large overruns always logged, RAM-only pieces do not lower a need, soak reads at every action's end (built, not yet run on the player)**: session entry 2026-11-25 "AU-PERF: the 55 ms `serve` block". **`job:index` in stretches of 16 entry sets (`Volume::walk_step`, `CardIo::find_index`); removing a file no longer empties the walk cache (index builds did, and the next lookup searched the root: 52–60 ms) (built, not yet run on the player)**: session entry 2026-11-25 "AU-PERF: `job:index` in stretches" **Games saves rewritten in place, a new file's allocation searched in steps of 8 sectors (the 41 ms first piece of every save: 452 bitmap reads from the start; built, not yet run on the player)**: session entry 2026-11-25 "AU-PERF: games saves in place" **Games pieces' code in one cluster (`games-io`, 14 lines beside `play-fill` and `dir-walk`; `cargo xtask hot`, a line budget in `stack --check`; built, not yet run on the player)**: session entry 2026-11-25 "AU-PERF: the games pieces' code in one cluster" |
@@ -90,9 +91,146 @@ of every session. Newest entries first in §3.
 | VER-3 | **done (host)** | Adversarial-input suites in 27 crates (`tests/adversarial.rs`, shared helper `tests/adversarial.rs`; 99 tests, 24 `proptest` properties with fixed seeds, failures recorded in `tests/regress/proptest/`); 3 bugs fixed (F-GAME-1, F-SET-3, F-SET-4); inventory and what is not covered: `docs/verification/baseline-2026-11.md` §9 (session entry 2026-11-27 "VER-3") |
 | VER-4 (settings store keys) | **done, on the player** (store mounts on every boot since the 2026-11-26 read-race fix; owner's settings intact) | Store index 128 → 192 keys at 4 B a slot (was 8), same NOR format both ways (fixture from the old code, byte-equal images); cache write marks unlimited; 131 keys in use with every app (61 free), firmware 129; sector ceiling ≈ 209 settings keys (256 cannot fit one sector); .bss −1,248 B, stack margin 5,664 B; compaction no longer re-blesses a rotted value (session entry 2026-11-26 "VER-4: settings store index") |
 | UI-NP | **done (host + simulator + firmware built), not yet on the player** (2026-11-28) | Now Playing (owner 2026-11-28): the file's type and properties (codec + queue place, sample rate, bit depth, bit rate) right of the art; "Artist – Title" on one full-width line above the progress bar, a marquee when too wide (still, with "…", under reduced motion); album no longer on the normal-size Standard view. 12 new and 24 changed goldens; code window 10 B free |
-| FM-2 | **done (host + firmware built), not yet on the player** (2026-11-28) | `orpheus-fm`: RadioText Plus (3A, ODA `0x4BD7`, tags in any carrier group; title, artist, album, band; item toggle and running), stable radio text (every character confirmed since the last change), RadioText patterns with slogan learning (8 texts per station), PTY with RDS/RBDS names by Region; `fm status` line `item rtp= pty= item= src= running= title= artist= album= stable= slogans=`; `Rds` 112 → 256 B, the UI's radio text moved to SRAM0; fuzz target `fm_groups`; user check 41 (which stations send RT+) |
+| FM-2 | **done (host + firmware built); merged with PG-3, in the image on the player (suite `radio` passes); RT+ on air not yet seen** (2026-11-28) | `orpheus-fm`: RadioText Plus (3A, ODA `0x4BD7`, tags in any carrier group; title, artist, album, band; item toggle and running), stable radio text (every character confirmed since the last change), RadioText patterns with slogan learning (8 texts per station), PTY with RDS/RBDS names by Region; `fm status` line `item rtp= pty= item= src= running= title= artist= album= stable= slogans=`; `Rds` 112 → 256 B, the UI's radio text moved to SRAM0; fuzz target `fm_groups`; user check 41 (which stations send RT+) |
 
 ## 3. Session log
+
+### 2026-11-28 — PG-3: room for code (opt-level "z" with the hot crates "s", more cold code); FM-2 merged and fits (worker, player)
+
+Brief: every new feature overflowed the code window (main `17e1d610`: 128/128
+code pages, 250 B free, rodata 63/64; FM-2 merged on it: "paged code needs
+129 pages"). Target ≥ 64 KiB of room with FM-2, hot paths unharmed, a floor
+in the gate. The player was mine (main `17e1d610` in slot B at the start);
+`dev backup-verify` ok before the first write; every install by `dev update`
+with nothing playing. Settings `701=1 d50=10470 e80=20992` throughout (RAM-
+only test session; reader off).
+
+**Where the code went** (main, `layout.json`, paged): code 1,237,278 B
+(code window 1,047,306 + cold 189,972), constants 323,173 B; the firmware
+crate 320 KB (generic code of apps, UI, Books and the file system is
+compiled where it is instantiated, i.e. there), apps 162 KB, Books 91, opus
+61, UI 50, fs 49, img 46, tts 45. Panic machinery: ≈ 2,100 call sites
+(bounds 622 + slice 607 + `async_fn_resumed` 523 + …) and 2,403 16-byte
+`Location`s (38 KB of rodata); not removable on stable Rust (noted below).
+
+**Measured and chosen** (`fw/Cargo.toml`, 02 §9.1 "As built (PG-3)"):
+
+| Variant (paged code + constants) | Δ code | Note |
+|---|---|---|
+| `"z"` for 19 cold crates (E1) | −4 KB | generics live in the firmware crate |
+| all `"s"` + machine outliner `always` | −11 KB | |
+| all `"z"` (outliner on, its default) | −215 KB | hot crates changed; resident +12 KB over budget (`copy_from_slice` out of line in `nor::program_page`, panic path and `core::fmt` resident) |
+| `"z"`, hot crates `"s"`, outliner on | −169 KB | outlined fragments of resident code resident |
+| **`"z"`, hot crates `"s"`, `-inline-threshold=50`, outliner off** | **−99 KB** | hot crates' code byte-identical to main |
+
+The kept variant: release `"z"`; `"s"` for the decoders, `orpheus-audio`,
+`-dsp`, `-synth`, `-midi`, `-tts`, `-steps`, `-input`, `-power`, `-fs`,
+`-sdcard`, `-usb`, `embassy-*`, `sha1`/`sha2` (update speed) and the
+hardware crates. `-inline-threshold=50` gives the `"s"` crates the
+threshold fat LTO took from them (`"z"` callers carry `minsize`, which caps
+it at 5 again); the outliner stays off. Then more cold code
+(`resident.toml [bin.firmware.cold]`): the rare screens' `event_of`/
+`enter_of` handlers (generic, so their names start with
+`orpheus_apps::screens::` and the screens' patterns missed them; the
+Authenticator's 2.9 KB among them), storage care (check/clear, not
+`format_card`: a load in an IT block ending in a call cannot bounce), the
+USB drive's map, the authenticator's file, the developer channel's tone
+and recording delete, the Recorder/Radio/Pictures/text screens' keys, the
+reader's descriptions (9 KB) and the menu's build (7 KB): +51 KB cold.
+
+**Numbers** (`cargo xtask build`/`size`/`stack`, main → PG-3 with FM-2):
+
+| | main `17e1d610` | PG-3 + FM-2 |
+|---|---|---|
+| paged code (window + cold) | 1,237,278 B | 1,142,330 B (−94,948) |
+| constants | 323,173 B | 324,406 B |
+| code / rodata pages | 128 / 63 of 128 / 64 | 127 / 55 |
+| **room for code** | ≈ 0.3 KB (250 B free; FM-2 did not link) | **93,854 B** (code free 8,210 + `[cold]` back 85,644; rodata free 94,597) |
+| resident | 61,180 B | 61,248 B (budget 61,440) |
+| `.bss` | 146,748 B | 146,760 B (FM-2 +160, `xtask size`) |
+| stack margin | 4,268 B | 4,168 B (13,752 of 17,920; budget 4,096) |
+| slot | 1,630,208 B | 1,556,480 B |
+
+Per crate, code (B): firmware 319,724 → 302,284; apps 162,270 → 152,238;
+Books 91,332 → 77,382; UI 49,530 → 37,292; img 45,560 → 38,474; games
+37,526 → 32,182; fs 48,570 → 44,502; USB 19,880 → 14,084; executor 28,400
+→ 25,120; index 21,206 → 18,852; meta 19,226 → 16,790; otp 13,138 →
+8,432; rec 12,072 → 9,052; library 15,926 → 13,778; opus, synth, tts,
+vorbis, mp3, flac, wav, speex, midi, dsp unchanged (±0.8 KB: midi's and
+dsp's generics in the firmware crate).
+
+**Room for code** is the new figure (02 §3.6): the cold placement keeps the
+code window full whenever cold code can come back, so pages free said
+nothing. `xtask build` prints it (warning below 32 KiB), `layout.json`
+has it (`code_room`, `code_free`, `cold_back`, `rodata_free`), `size
+--check` fails below `budgets.toml` `code_room_min_bytes` = 16,384 (07
+§4.2). **UI-5e, BOOK-3, M16 and M18 have ≈ 92 KB between them** (hot or
+cold; cold code beyond that has the rodata window's 94 KB).
+
+**Tool changes the `"z"` image needed**: `xtask stack` resolves `BLX rN`
+with `rN` loaded from the function's own literal pool as a direct call
+(`"z"` calls a function used three or more times in a block that way:
+64 → 7 unresolved functions) and treats `ADR`+`ADD`+`MOV PC` as a jump
+table; the 7 genuine ones got `stack.toml` entries (two waker callers, the
+external sort's closure, the info rows' `&dyn Fn` with a 384 B bound, 280
+B measured). The bounce audit knows `TBB`/`TBH` read their own table
+(`ADR Rn; TBB [Rn, Rm]`). Stack: `"z"` put the menu's builder and the
+shell's global reactions in `Shell::key`/`event`'s frames and built
+`Rows::default` in a 640 B temporary: out of line / a copied constant
+(margin 3,892 → 4,292 B before FM-2's step). Clusters: `games-io`
+regenerated (`budget_lines` 14 → 15, `_embassy_time_now` outside),
+`PcmOut::half`'s poll in `play-pcm`.
+
+**On the player** (install `39de74a0`, slot B; A/B against main `17e1d610`
+on the same player, same procedure):
+
+| | main `17e1d610` | PG-3 |
+|---|---|---|
+| idle Home, test look (`dev stats` 10 s) | 168–172 loads/s, idle 93.0 % | 167–180, 92.7–93.0 % |
+| `/MIDI` (Bach prelude, from Home, 112 s) | 0 underruns, 3,283 loads/s (ro 663/s), idle ≈ 12 % | 0 underruns, 3,384 loads/s, idle ≈ 13 % (`fcbf9d4b`: 3,131) |
+| card reader (`msc-bench --check`, 64 MiB) | 12.99 / 7.78 / 13.21 MB/s; 68 / 37 / 57 loads/MiB | **14.00 / 7.83 / 14.24 MB/s; 28 / 32 / 21 loads/MiB** |
+| update (`dev update`, 1.56 MB) | 42.9 s | 40.6–45.5 s |
+| `dev suite` | — | **30/30 pass** (`dac_pace` 44,099 Hz, `speech_tap` `tapok=1`) |
+| `soak music --minutes 15` (seed 1, 18.3 min) | PASS: 2,004 mean / 4,363 max loads/s, evictions max 3,922, CPU idle 50 % (AQ-0b, `5c8dac2a`) | **PASS**: 2,111 mean / 4,347 max, evictions max 4,952, underruns 0, DAC headroom min 688 frames, card errors 0, stack free min 5,152 B, CPU idle 48 %, DAC −460 ppm |
+
+Two layout faults found on the way by `dev prof --faults` and fixed before
+anything merged (regression rows in `docs/regressions.md`): (1) MIDI under
+Home's title marquee took 3,710 loads/s, rodata 1,395/s: `FontId::font`'s
+switch table (32 B) and the `Font`s it points to were first fit into two
+groups at the same offset (physical line 15), loaded in turn for every
+glyph — pagelink now puts a constant ≤ 1 KiB into the group of a constant
+it refers to or that refers to it when there is room
+(`regress_font_and_its_pointer_table_on_one_line_of_two_groups`, fails
+without); (2) the card reader lost 5–8 % (write 71 loads/MiB): the card
+write's busy waits, out of line at `"z"`, sat at the end of `games-io` on
+`usb-msc`'s physical lines 17–19 — moved next to the write path; the data
+phases' future drops joined `usb-msc`.
+
+Speech alone after the soak's reboot (`ui say "The quick brown fox…"`,
+reader off): `late=0`, `rendered=53104`, `tapok=1` (AQ-0b's figures).
+The player runs `39de74a0` from slot B (the commits after it change
+documentation and comments only); test session off, the reader off,
+`settings changed` `701=1 d50=10470 e80=20992`.
+
+**Not done / open**: panic `Location`s (38 KB of rodata) and the call
+sites (≈ 20 KB of code) stay: `-Zlocation-detail=none` and
+`panic_immediate_abort` are nightly-only; a pagelink "far" region (the
+`Location`s stored in the slot outside both windows, read by the panic
+handler through the NOR driver) would free the rodata but rodata is not
+the bottleneck now (94 KB free). Larger sections that cannot go cold
+(> 16 KiB): `test_command` 28 KB, Books' `Desk::step_with` 19 KB,
+`img::Decoder::step` 18.5 KB, `AppScreen::draw` 41 KB.
+
+**Gate**: host `cargo fmt --all --check`, `cargo clippy --workspace
+--all-targets -- -D warnings`, `cargo test --workspace` **2,368 passed, 0
+failed, 14 ignored** (237 binaries), `cargo xtask settings-matrix --check`
+(184 settings, 0 errors); fw `cargo fmt --all --check`, `cargo clippy
+--workspace --release -- -D warnings` (also `-p firmware
+--no-default-features`), `cargo xtask build`, `check-resident` (ok, 59
+sections from 21 roots), `size --check` (within budgets, room 93,854 B),
+`stack --check` (margin 4,168 B), `cargo xtask test pagelink` passed. On
+the player: above. Not run: `brand`/`site --check` (nothing of theirs
+changed).
 
 ### 2026-11-28 — AQ-0b: the ticks were the DAC FIFO overflowing; the speech alone was silenced below its ring (worker, player)
 
