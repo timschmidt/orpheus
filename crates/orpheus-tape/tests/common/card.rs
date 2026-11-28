@@ -48,12 +48,12 @@ pub struct Lib {
     pub asked: Vec<(String, String)>,
 }
 
-impl Catalog<RamDisk> for Lib {
+impl<'c> Catalog<'c, RamDisk> for Lib {
     fn has_library(&self) -> bool {
         self.lib.is_some()
     }
 
-    async fn find(&mut self, vol: &mut Vol<'_>, artist: &str, title: &str) -> Option<Song> {
+    async fn find(&mut self, vol: &mut Vol<'c>, artist: &str, title: &str) -> Option<Song> {
         self.asked.push((artist.into(), title.into()));
         let lib = self.lib;
         let mut h = Handles::new();
@@ -171,7 +171,13 @@ pub fn record(vol: &mut Vol<'_>, prog: &Prog, cfg: Config, cat: &mut Lib, run: R
             let mut l = live.borrow_mut();
             match &ev[next].1 {
                 Ev::Rds { generation, running, source, title, artist } => {
-                    l.rds(&Rds { generation: *generation, running: *running, source: *source, title, artist })
+                    l.rds(&Rds {
+                        generation: *generation,
+                        running: *running,
+                        source: *source,
+                        title,
+                        artist,
+                    });
                 }
                 Ev::Ps(ps) => l.station_info(ps, 10),
                 Ev::Station(k) => l.station(*k),

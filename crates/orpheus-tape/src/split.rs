@@ -36,9 +36,9 @@
 use crate::level::{Level, of_db};
 use crate::text::Text;
 
-/// Windows of history kept (40.96 s at 20 ms: the widest search window
-/// before and after an edge, with room).
-pub const HIST: usize = 2048;
+/// Windows of history kept (30.72 s at 20 ms: the widest search window
+/// before and after an edge, 24 s, with room).
+pub const HIST: usize = 1536;
 /// Pieces shorter than this are not songs (jingles).
 pub const MIN_SONG_MS: u32 = 45_000;
 /// The no-RDS rule: a quiet stretch this long …
@@ -255,7 +255,7 @@ struct Pending {
     paused: bool,
 }
 
-const QUEUE: usize = 8;
+const QUEUE: usize = 4;
 
 /// The splitter. About 5 KiB (the history and the finished pieces).
 #[derive(Clone, Debug)]
@@ -654,6 +654,12 @@ impl Splitter {
         }
         // Nothing is held back any more.
         self.stopped = true;
+    }
+
+    /// A finished piece can be popped.
+    #[must_use]
+    pub fn ready(&self) -> bool {
+        self.qn > 0 && (self.stopped || !self.front_held())
     }
 
     /// The next finished piece, oldest first.

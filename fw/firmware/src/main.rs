@@ -61,6 +61,7 @@ mod speech {
     }
 }
 mod state;
+mod tape;
 mod ui;
 mod update;
 mod usbdev;

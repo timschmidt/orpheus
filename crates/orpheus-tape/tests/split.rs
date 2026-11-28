@@ -21,6 +21,18 @@ fn near(rate: u32, got: u64, want: u64, tol_ms: i64) -> bool {
 }
 
 #[test]
+fn zz_sizes() {
+    eprintln!(
+        "SIZES live={} split={} piece={} deck={} card={}",
+        std::mem::size_of::<orpheus_tape::Live>(),
+        std::mem::size_of::<orpheus_tape::split::Splitter>(),
+        std::mem::size_of::<Piece>(),
+        std::mem::size_of::<orpheus_tape::Deck>(),
+        std::mem::size_of::<orpheus_tape::Card<&mut [i16]>>()
+    );
+}
+
+#[test]
 fn songs_with_gaps_are_cut_within_50_ms() {
     let mut p = Prog::new(R);
     // The song on air when the tape starts.

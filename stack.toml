@@ -192,6 +192,10 @@ callers = [
     # the card reader's yield and the developer channel's test commands.
     "firmware::usbdev::msc_yield::{closure#0}",
     "<firmware::usbdev::Fw as orpheus_usb::devchan::Target>::test_command",
+    # UI-5e: the radio tape's futures, each polled in a frame of its own
+    # from the arena (`tape::poll_at`), with their signals, select and
+    # timer inlined.
+    "firmware::tape::poll_at::<*",
 ]
 targets = ["embassy_executor::raw::waker::*"]
 

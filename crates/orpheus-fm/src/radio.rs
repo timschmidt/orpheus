@@ -1331,6 +1331,38 @@ mod tests {
         assert!(!r.info().stereo);
     }
 
+    /// Regression (UI-5e, 2026-11-28): the fake tuner sent a RadioText of
+    /// 4n characters without the segment that holds its end mark, so the
+    /// decoder never saw the text end (the scripted station's "The Pines -
+    /// Dreamers", 20 characters, named no song in the simulator's tape).
+    #[test]
+    fn regress_fake_rt_of_4n_characters_sends_its_end_mark() {
+        for scripted in [false, true] {
+            let (mut r, mut chip, t) = started(Region::Europe, 101_900);
+            if scripted {
+                chip.scripted = Some(crate::fake::Scripted {
+                    khz: 101_900,
+                    rt: b"The Pines - Dreamers".to_vec(),
+                    ab: false,
+                    toggle: true,
+                    running: true,
+                    tags: [(4, 0, 9), (1, 12, 8)],
+                    plain: false,
+                });
+            } else if let Some(s) = chip.stations.iter_mut().find(|s| s.khz == 101_900) {
+                s.rt = "The Pines - Dreamers";
+            }
+            run(&mut r, &mut chip, t, 12_000);
+            assert_eq!(r.rds().rt(), b"The Pines - Dreamers", "scripted {scripted}");
+            if scripted {
+                // RT+ names the song from the stable text.
+                assert_eq!(r.rds().item().title(), b"Dreamers");
+                assert_eq!(r.rds().item().artist(), b"The Pines");
+                assert!(r.rds().item().running());
+            }
+        }
+    }
+
     #[test]
     fn region_change_while_playing_snaps_and_retunes() {
         let (mut r, mut chip, t) = started(Region::Europe, 88_000);

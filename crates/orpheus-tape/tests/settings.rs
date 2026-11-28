@@ -76,7 +76,7 @@ fn files_of(vol: &mut Vol<'_>) -> Files {
         if bytes.starts_with(b"RIFF") && bytes[20] == 1 {
             let pcm = &bytes[44..bytes.len().min(44 + 200_000)];
             let sum: u64 =
-                pcm.chunks_exact(2).map(|c| i16::from_le_bytes([c[0], c[1]]).unsigned_abs() as u64).sum();
+                pcm.chunks_exact(2).map(|c| u64::from(i16::from_le_bytes([c[0], c[1]]).unsigned_abs())).sum();
             loudness.push(sum / (pcm.len() as u64 / 2).max(1) / 256);
         }
         names.push(n.rsplit_once('.').map_or(n.clone(), |(s, _)| s.to_string()));

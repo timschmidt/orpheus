@@ -52,24 +52,37 @@ impl W<'_> {
     }
 }
 
+/// Every chunk and frame id and key, in one constant: the player keeps
+/// constants of at most 32 bytes resident (in the 61 KB of always-loaded
+/// RAM), larger ones are paged.
+static IDS: &[u8; 107] = b"LISTINFOINAMIARTIPRDITRKICRDIGNRICMTid3 TIT2TPE1TALBTRCKTDRCTCONTPE2COMMTXXXeng\0ID3\x04ORPHEUS_PARTIAL\0Orpheus";
+
+/// Four bytes of [`IDS`] at `i` (in fours).
+fn id(i: usize) -> &'static [u8] {
+    IDS.get(4 * i..4 * i + 4).unwrap_or(&[])
+}
+
+/// The Vorbis keys, in the order of [`fields`].
+static KEYS: &str = "TITLE ARTIST ALBUM TRACKNUMBER DATE GENRE COMMENT ALBUMARTIST ORPHEUS_PARTIAL";
+
 fn track_text(n: u16) -> Text<8> {
     let mut t = Text::new();
     t.push_num(u32::from(n), 1);
     t
 }
 
-/// The fields as (Vorbis key, value), the empty ones left out.
-fn fields<'a>(t: &'a Tags<'a>, track: &'a str) -> [(&'static str, &'a str); 9] {
+/// The fields' values, in the order of [`KEYS`] (empty: left out).
+fn fields<'a>(t: &'a Tags<'a>, track: &'a str) -> [&'a str; 9] {
     [
-        ("TITLE", t.title),
-        ("ARTIST", t.artist),
-        ("ALBUM", t.album),
-        ("TRACKNUMBER", if t.track == 0 { "" } else { track }),
-        ("DATE", t.date),
-        ("GENRE", t.genre),
-        ("COMMENT", t.comment),
-        ("ALBUMARTIST", t.album_artist),
-        ("ORPHEUS_PARTIAL", if t.partial { "1" } else { "" }),
+        t.title,
+        t.artist,
+        t.album,
+        if t.track == 0 { "" } else { track },
+        t.date,
+        t.genre,
+        t.comment,
+        t.album_artist,
+        if t.partial { "1" } else { "" },
     ]
 }
 
@@ -79,12 +92,12 @@ pub fn vorbis_block(t: &Tags<'_>, out: &mut [u8]) -> usize {
     let track = track_text(t.track);
     let f = fields(t, track.as_str());
     let mut w = W { out, n: 4 };
-    let vendor = b"Orpheus";
+    let vendor = &IDS[100..107];
     w.u32le(vendor.len() as u32);
     w.put(vendor);
-    let count = f.iter().filter(|(_, v)| !v.is_empty()).count();
+    let count = f.iter().filter(|v| !v.is_empty()).count();
     w.u32le(count as u32);
-    for (k, v) in f {
+    for (k, v) in KEYS.split(' ').zip(f) {
         if v.is_empty() {
             continue;
         }
@@ -103,7 +116,7 @@ pub fn vorbis_block(t: &Tags<'_>, out: &mut [u8]) -> usize {
 
 /// An INFO text: Latin-1 (`?` for what it cannot hold), NUL-terminated,
 /// padded to an even length.
-fn info_sub(w: &mut W<'_>, id: &[u8; 4], s: &str) {
+fn info_sub(w: &mut W<'_>, id: &[u8], s: &str) {
     if s.is_empty() {
         return;
     }
@@ -123,7 +136,7 @@ fn syncsafe(n: usize) -> [u8; 4] {
     [(n >> 21) as u8 & 0x7F, (n >> 14) as u8 & 0x7F, (n >> 7) as u8 & 0x7F, n as u8 & 0x7F]
 }
 
-fn id3_frame(w: &mut W<'_>, id: &[u8; 4], prefix: &[u8], s: &str) {
+fn id3_frame(w: &mut W<'_>, id: &[u8], prefix: &[u8], s: &str) {
     if s.is_empty() {
         return;
     }
@@ -148,36 +161,48 @@ pub fn wav_trailer(t: &Tags<'_>, out: &mut [u8]) -> usize {
     }
     let mut w = W { out, n: 0 };
     // LIST/INFO.
-    w.put(b"LIST");
+    w.put(id(0));
     let size_at = w.n;
     w.u32le(0);
-    w.put(b"INFO");
-    info_sub(&mut w, b"INAM", t.title);
-    info_sub(&mut w, b"IART", t.artist);
-    info_sub(&mut w, b"IPRD", t.album);
-    info_sub(&mut w, b"ITRK", if t.track == 0 { "" } else { track.as_str() });
-    info_sub(&mut w, b"ICRD", t.date);
-    info_sub(&mut w, b"IGNR", t.genre);
-    info_sub(&mut w, b"ICMT", cmt.as_str());
+    w.put(id(1));
+    let info = [
+        t.title,
+        t.artist,
+        t.album,
+        if t.track == 0 { "" } else { track.as_str() },
+        t.date,
+        t.genre,
+        cmt.as_str(),
+    ];
+    for (i, v) in info.into_iter().enumerate() {
+        info_sub(&mut w, id(2 + i), v);
+    }
     let list = w.n - size_at - 4;
     w.at32le(size_at, list as u32);
     // id3 (v2.4, UTF-8 frames).
-    w.put(b"id3 ");
+    w.put(id(9));
     let chunk_at = w.n;
     w.u32le(0);
     let tag_at = w.n;
-    w.put(b"ID3\x04\x00\x00\x00\x00\x00\x00");
+    w.put(id(20));
+    w.put(&[0, 0, 0, 0, 0, 0]);
     let frames_at = w.n;
-    id3_frame(&mut w, b"TIT2", &[], t.title);
-    id3_frame(&mut w, b"TPE1", &[], t.artist);
-    id3_frame(&mut w, b"TALB", &[], t.album);
-    id3_frame(&mut w, b"TRCK", &[], if t.track == 0 { "" } else { track.as_str() });
-    id3_frame(&mut w, b"TDRC", &[], t.date);
-    id3_frame(&mut w, b"TCON", &[], t.genre);
-    id3_frame(&mut w, b"TPE2", &[], t.album_artist);
-    id3_frame(&mut w, b"COMM", b"eng\0", t.comment);
+    let frames = [
+        t.title,
+        t.artist,
+        t.album,
+        if t.track == 0 { "" } else { track.as_str() },
+        t.date,
+        t.genre,
+        t.album_artist,
+    ];
+    for (i, v) in frames.into_iter().enumerate() {
+        id3_frame(&mut w, id(10 + i), &[], v);
+    }
+    id3_frame(&mut w, id(17), id(19), t.comment);
     if t.partial {
-        id3_frame(&mut w, b"TXXX", b"ORPHEUS_PARTIAL\0", "1");
+        // "ORPHEUS_PARTIAL" and its NUL: the key, then the value.
+        id3_frame(&mut w, id(18), &IDS[84..100], "1");
     }
     let frames = w.n - frames_at;
     let ss = syncsafe(frames);

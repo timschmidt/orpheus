@@ -379,6 +379,15 @@ impl Target for Fw {
             }
             return crate::rec::test_command(rest);
         }
+        // UI-5e: the radio's tape (`start` goes to the card task).
+        if let Some(rest) = data.strip_prefix(b"tape") {
+            if rest.starts_with(b" start") && CARD_WITH_USB.load(Ordering::Relaxed) {
+                crate::audio::busy_reply();
+                return true;
+            }
+            crate::tape::test_command(rest);
+            return true;
+        }
         if data == b"alarm status" {
             crate::services::alarm_status();
             return true;

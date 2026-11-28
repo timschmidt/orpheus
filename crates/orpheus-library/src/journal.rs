@@ -33,6 +33,8 @@
 
 use orpheus_fs::Locator;
 use orpheus_index::{Error, FileName, Storage};
+/// The name hash of a row (the file name's; as `TrackRef`s carry it).
+pub use orpheus_player::name_hash;
 
 use crate::format::{rd16, rd32, rd64, wr16, wr32};
 

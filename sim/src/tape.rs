@@ -92,14 +92,14 @@ struct SimCatalog {
     lib: Option<Library>,
 }
 
-impl Catalog<OverlayDisk<'static>> for SimCatalog {
+impl Catalog<'static, OverlayDisk<'static>> for SimCatalog {
     fn has_library(&self) -> bool {
         self.lib.is_some()
     }
 
     async fn find(
         &mut self,
-        vol: &mut Volume<'_, OverlayDisk<'static>>,
+        vol: &mut Volume<'static, OverlayDisk<'static>>,
         artist: &str,
         title: &str,
     ) -> Option<orpheus_library::Song> {
@@ -503,7 +503,7 @@ impl SimTape {
             let (deck, _, _) = block_on(card.close(media.volume()));
             self.saved = deck.counts.saved;
         }
-        drop(live);
+        let _ = live;
         self.ended = Some(e);
         self.phase = TapePhase::Off;
         self.song.clear();

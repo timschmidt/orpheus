@@ -289,7 +289,8 @@ impl FakeChip {
                 _ => group_2a(pi, ((n / 2) % segs) as u8, sc.ab, &rt),
             };
         }
-        let segs = s.rt.len().div_ceil(4).clamp(1, 16) as u32;
+        // The end mark too (a text of 4n characters needs one more).
+        let segs = (s.rt.len() + 1).div_ceil(4).clamp(1, 16) as u32;
         if n % 2 == 0 || s.rt.is_empty() {
             group_0a(pi, ((n / 2) % 4) as u8, &ps)
         } else {

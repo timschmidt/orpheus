@@ -270,6 +270,23 @@ impl Live {
         self.stopping
     }
 
+    /// A write of the stage is due ([`Live::next_write`] would hand one
+    /// out).
+    #[must_use]
+    pub fn write_due(&self) -> bool {
+        let pending = self.stage_fill();
+        self.in_flight.is_none()
+            && self.ring_frames > 0
+            && pending > 0
+            && (pending >= CHUNK as u64 || self.stopping)
+    }
+
+    /// A finished piece waits ([`Live::pop`] would hand it out).
+    #[must_use]
+    pub fn piece_ready(&self) -> bool {
+        self.split.ready()
+    }
+
     /// The next write of the stage to the ring file: a whole chunk, or
     /// the rest when stopping.
     pub fn next_write(&mut self) -> Option<Write> {

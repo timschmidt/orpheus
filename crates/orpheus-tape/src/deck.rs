@@ -243,7 +243,7 @@ pub struct Counts {
     pub dropped: u16,
 }
 
-const NOTES: usize = 4;
+const NOTES: usize = 2;
 
 /// The deck.
 #[derive(Clone, Debug)]

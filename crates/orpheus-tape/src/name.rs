@@ -28,7 +28,7 @@ pub const MAX_NAME: usize = 120;
 pub const ALBUM_ARTIST: &str = "Radio mixtapes";
 
 /// A path.
-pub type Path = Text<256>;
+pub type Path = Text<192>;
 /// A file or folder name.
 pub type FileName = Text<128>;
 

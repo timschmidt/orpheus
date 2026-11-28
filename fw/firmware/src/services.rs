@@ -620,8 +620,11 @@ impl Fw {
     fn rec_info(&self) -> RecInfo {
         let v = crate::rec::view();
         let s = rec_settings(self);
+        // The radio's tape reports through the same block (UI-5e): the
+        // Recorder sees nothing recording meanwhile.
+        let tape = crate::rec::tape_on();
         RecInfo {
-            phase: v.phase,
+            phase: if tape { orpheus_apps::services::RecPhase::Off } else { v.phase },
             source: s.source,
             format: s.params.format,
             rate: s.params.rate,
@@ -635,12 +638,8 @@ impl Fw {
             left_s: v.left_s,
             drops: v.dropouts,
             marks: u16::try_from(v.marks).unwrap_or(u16::MAX),
-            fm_khz: if s.source == orpheus_apps::services::RecSource::Fm {
-                v.fm_khz.max(self.radio.khz)
-            } else {
-                0
-            },
-            ended: v.ended,
+            fm_khz: 0,
+            ended: if tape { None } else { v.ended },
         }
     }
 
@@ -667,6 +666,22 @@ impl Fw {
             self.pending.push(Event::Service(ServiceEvent::Playback(src)));
         }
         crate::rec::file_name(&mut self.rec_name);
+        // The radio's tape (UI-5e): its changes are the Radio's, and the
+        // status bar's dot comes and goes with it.
+        if !info.phase.is_recording() && info.phase != orpheus_apps::services::RecPhase::Armed {
+            let tape = crate::rec::tape_view();
+            self.pending.push(Event::Service(ServiceEvent::Other {
+                kind: services::other::RADIO,
+                value: services::radio_event::TAPE,
+            }));
+            self.pending.push(Event::Service(ServiceEvent::Playback(if tape.phase.is_on() {
+                Source::Recording
+            } else if self.radio.phase.is_on() {
+                Source::Radio
+            } else {
+                Source::Idle
+            })));
+        }
         self.pending.push(other(rec_event::STATE));
         self.rec = info;
         self.rec_seq = seq;
@@ -1031,6 +1046,15 @@ impl Fw {
 
 impl PlaybackService for Fw {
     fn playing(&self) -> Option<Playing<'_>> {
+        // The radio's tape (UI-5e): the red dot and the station.
+        if crate::rec::tape_on() {
+            return Some(Playing {
+                source: Source::Recording,
+                title: self.radio_text.title.as_str(),
+                artist: "",
+                progress: 0,
+            });
+        }
         // Recording (AU-13): the status bar's red dot; no playback.
         if self.rec.phase.is_recording() {
             return Some(Playing {
@@ -1163,7 +1187,10 @@ impl BrowseService for Fw {
         match op {
             FileOp::Delete(f) => {
                 let dir = crate::rec::rec_dir();
-                let ok = dir != 0 && f.dir == dir && media::try_request(media::Req::Delete(f));
+                // In `/Recordings`, or below it (a radio tape's folder,
+                // UI-5e): the card task checks the folder again.
+                let inside = f.dir == dir || self.path[..self.depth].iter().any(|p| p.0.0 == dir);
+                let ok = dir != 0 && inside && media::try_request(media::Req::Delete(f));
                 if ok {
                     // The screen browses again at once: the card task serves
                     // that after the delete (one queue), so the cached listing
@@ -1570,6 +1597,33 @@ impl RadioService for Fw {
     }
     fn presets(&self) -> &Presets {
         self.presets
+    }
+    fn tape(&self) -> orpheus_apps::services::TapeInfo {
+        crate::rec::tape_view()
+    }
+    fn tape_request(&mut self, r: orpheus_apps::services::TapeRequest) {
+        use crate::rec::Cmd;
+        use orpheus_apps::services::TapeRequest;
+        let c = match r {
+            TapeRequest::Start => {
+                if self.radio.phase != RadioPhase::Playing {
+                    return;
+                }
+                Cmd::Tape(orpheus_tape::Config::from_settings(self))
+            }
+            TapeRequest::Stop => Cmd::Stop,
+            TapeRequest::Pause(true) => Cmd::Pause,
+            TapeRequest::Pause(false) => Cmd::Resume,
+        };
+        crate::rec::request(c);
+    }
+    /// The song taped and a note's song share the recorder's name (the
+    /// two modes are exclusive; a note's song shows until the next song).
+    fn tape_song(&self) -> &str {
+        if crate::rec::tape_on() { self.rec_name.as_str() } else { "" }
+    }
+    fn tape_note_song(&self) -> &str {
+        self.rec_name.as_str()
     }
     fn preset_op(&mut self, op: PresetOp) -> bool {
         let ok = match op {
