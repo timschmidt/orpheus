@@ -289,6 +289,13 @@ player measures 3–5 such pauses per announcement over music, none alone).
 Report: alone, choppy or smooth? over music, any break **inside** a word or
 sentence, or only between the tone and the speech?
 
+**Result 2026-11-28 (owner, on `574db53a`):** "Speech still enables
+correctly, but also still is too choppy to discern words." The player's
+counters said otherwise (`late=0` alone, ≈ 1,200 line loads/s), and the
+same voice rendered on the host "sounded great" (check 34): the damage is
+on the way to the ear, probably the same cause as check 40's ticks (the
+DAC starving while other bus masters work). Follow-up: AQ-0b.
+
 ## 40. Clicks in playback: what is left, A/B (AQ-0, 2026-11-28)
 
 Found and fixed on the player: FLAC played at the lowest clock and ran
