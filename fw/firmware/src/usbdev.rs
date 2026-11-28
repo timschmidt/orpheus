@@ -316,6 +316,16 @@ impl Target for Fw {
             atj2157_hal::dac::vendor_bias(data == b"dac vendor");
             return true;
         }
+        // AQ-0b: the DAC DMA's pace (suite `dac_pace`) and a text to the
+        // speech voice (suite `speech_tap`).
+        if data == b"dac rate" {
+            dac_rate();
+            return true;
+        }
+        if let Some(t) = data.strip_prefix(b"ui say ") {
+            crate::speech::say(core::str::from_utf8(t).unwrap_or(""));
+            return true;
+        }
         if data == b"crc on" || data == b"crc off" {
             crate::audio::CRC_ON.store(data == b"crc on", Ordering::Relaxed);
             return true;
@@ -438,6 +448,26 @@ impl Target for Fw {
             n
         })
     }
+}
+
+/// AQ-0b `dac rate`: the DAC DMA's frames and the time since the last
+/// `dac rate`, and their ratio (`rate us=… frames=… hz=…`; the first call
+/// starts the window). The DMA moves exactly what the DAC plays when the
+/// FIFO neither overflows nor starves: 44,099–44,100 Hz at 44.1 kHz on the
+/// player (its sample counter `DAC_FIFO0_CNT` agrees); with the FIFO's DMA
+/// width wrong it read 44,142 (AQ-0b, 01-hardware §9).
+fn dac_rate() {
+    use core::sync::atomic::AtomicU32;
+    static T0: AtomicU32 = AtomicU32::new(0);
+    static F0: AtomicU32 = AtomicU32::new(0);
+    let t = time::now_us_raw();
+    let f = crate::audio::dma_frames();
+    let us = t.wrapping_sub(T0.swap(t, Ordering::Relaxed));
+    let frames = f.wrapping_sub(F0.swap(f, Ordering::Relaxed));
+    let hz = u64::from(frames) * 1_000_000 / u64::from(us.max(1));
+    crate::audio::reply(|w| {
+        w.s(b"rate us=").u(u64::from(us)).s(b" frames=").u(u64::from(frames)).s(b" hz=").u(hz);
+    });
 }
 
 /// `prof pc on|burst [PERIOD_US]`, `prof faults on|burst`, `prof off` (also

@@ -71,6 +71,7 @@ of every session. Newest entries first in §3.
 | TTS-2 | **done (host)**; not in the firmware, simulator or apps (A11Y-1, BOOK-3, firmware integration) | `orpheus-tts`: cascade/parallel formant synthesiser after Klatt 1980 (KLGLOTT88-like source with polyBLEP, F1–F6 cascade, nasal pole/zero, parallel frication/bursts), phoneme targets and loci from the phonetics literature, intonation (declination, accents, 5 contours, asides), voices Neutral/Low/Bright, exact TTS-1 durations at 0.25×–10×, resampler to 8–48 kHz, `Synth` (1,936 B) and `Speaker` (3,352 B with the converter), events and stop; WER (whisper base.en) 13.9 / 30.5 / 93 % at 1/2/4× (espeak-ng 5.9 / 63 / 89 %); player estimate ≈ 22 % of Base at 48 kHz (over the 20 % budget), code ≈ 70 KB without the lexicon (over 64 KiB) (session entry 2026-11-25 "TTS-2") |
 | TTS-3 | **built (host + simulator + firmware feature `speech`); in the default image since PG-2 (2026-11-27); on the player: suite `screen_reader` passes (`said=Home. Music, button, 1 of 12`, ducking with music); owner's listening check open** (was: 133 of 128 code pages; user check 36 settled by PG-2) | Speech voice: `orpheus_tts::mix` (resampler, speech volume, ducking, stop fade; host-tested), the speech task (thread mode, `Speaker` at 16 kHz into a 128 ms ring), the card task mixing after the DSP chain or running the DAC at 16 kHz alone (`Book::rewind` on a stop), clock floor Mid while speaking (`governor::with_speech`), Music while speaking › Paused (`services::SpeechPause`), lexicon in three ≤ 16 KiB pieces, `ui speech`, journey `screen_reader` (skipped without the feature: journey field `needs`) (session entry 2026-11-27 "TTS-3") |
 | TTS-3b | **done on the player (2026-11-28)**: speech alone continuous (`late=` 0, ≈ 1,200 line loads/s while speaking, was ≈ 6,300); over music 3–5 short gaps per announcement at its joins; owner's listen open (user check 39) | `hot.toml` `speech-render` (with the over-music mixer) and `speech-out`, 1,024-sample batches, the reader's 10 Hz UI tick only with Music while speaking › Paused, the alarms' setting reads in `settings-get`, the converter two words ahead, `exp2` first in `synth-render`; pagelink shares every constants' group with room (session entry 2026-11-28 "TTS-3b / AQ-0") |
+| AQ-0b | **both causes found and fixed on the player (2026-11-28)**; owner's listen open (user checks 39, 40) | Ticks: the DAC FIFO's DMA width (32-bit) did not match the channel's 16-bit writes — the FIFO overflowed, ≈ 43 frames/s dropped (DMA 44,142 vs DAC 44,100 frames/s); now 44,099–44,100 under every traffic, no starvation found (U-AUD-7, U-AUD-10 answered). Speech: the alone output cleared the half being played (≈ 58 % of the speech silenced); now sample for sample the host render (CRC tap). Journeys `dac_pace`, `speech_tap` (session entry 2026-11-28 "AQ-0b") |
 | AQ-0 | **cause found and fixed on the player (2026-11-28)**; owner's A/B listen open (user check 40) | Underruns were the clicks found: the governor counted the RT executor's time as idle (FLAC at Base, ≈ 10 underruns/s); FLAC asks Mid. FLAC, MP3, WAV, AU 0 underruns; Opus still 9–11 in 6 s (paging, AU-8); the 96 kHz/24-bit FLAC is given up even at 288 MHz (open). PCM writer bit-exact for WAV (`crc`); `dac vendor\|default` A/B for the vendor's DAC bias (U-AUD-17) |
 | VER-13 | **tool and matrix done (host + simulator); second round: six settings wired (host + simulator + firmware built), journeys `settings_sound`/`settings_playback` pass on the player (2026-11-27)** | `cargo xtask settings-matrix [--check] [--strict]` (alias `settings coverage`; in `test all`, `--strict` in `gate --m11`); manifest for all 162 settings of the tree; simulator matrix over 59 screen + 11 service contexts (`sim/tests/settings_matrix.rs`), host tests for sound, governor, steps, recorder split, persistence/defaults/clamping/migration per kind; journeys `settings_shuffle` (passes on the player), `settings_sound`, `settings_playback` (RAM-only session). Key click, Fade on pause, Gapless, Resume at start-up, Seek step, Auto-bookmark have their effect; 9,927 / 9,974 cells; 16 settings without an effect (Speed: time stretch not built, spec change proposed), 63 reviewed exclusions (session entries 2026-11-26 "VER-13") |
 | VER-13 | **tool and matrix done (host + simulator); device journeys pass on the player (2026-11-27)** | `cargo xtask settings-matrix [--check] [--strict]` (alias `settings coverage`; in `test all`, `--strict` in `gate --m11`); manifest for all 162 settings of the tree; simulator matrix over 59 screen + 10 service contexts (`sim/tests/settings_matrix.rs`), host tests for sound, governor, steps, recorder split, persistence/defaults/clamping/migration per kind; journey `settings_shuffle` (RAM-only session). 9,365 / 9,412 matrix cells covered; 22 settings have no effect to show (not wired) and 47 contexts are reviewed exclusions (session entry 2026-11-26 "VER-13") |
@@ -91,6 +92,141 @@ of every session. Newest entries first in §3.
 | UI-NP | **done (host + simulator + firmware built), not yet on the player** (2026-11-28) | Now Playing (owner 2026-11-28): the file's type and properties (codec + queue place, sample rate, bit depth, bit rate) right of the art; "Artist – Title" on one full-width line above the progress bar, a marquee when too wide (still, with "…", under reduced motion); album no longer on the normal-size Standard view. 12 new and 24 changed goldens; code window 10 B free |
 
 ## 3. Session log
+
+### 2026-11-28 — AQ-0b: the ticks were the DAC FIFO overflowing; the speech alone was silenced below its ring (worker, player)
+
+Brief: the owner's two findings after AQ-0/TTS-3b — music and a 1 kHz
+tone tick ≈ 10 times a second ("regular but not perfect distribution of
+bus or IO traffic"; not in digital silence, not with `dsp off`, not with
+the clock held; `underruns=0`, writer bit-exact) and the speech alone
+"still too choppy to discern words" with `late=0`. Lead hypothesis: the
+DAC starving under bus traffic. The owner first called them separate,
+then possibly one ("the stutters happen at odd timings like the
+ticks"); both were investigated on their own. The player was mine from
+the brief on (main `69cfd2d7` from slot B); `dev backup-verify` ok before
+the first write; every install by `dev update` with nothing playing.
+
+**Ticks: the FIFO overflowed, it never starved.**
+
+* **Tools** (diagnostic builds `37f13028`, `360f6324`, `fa939cd2`; the
+  probe is in those commits only): `dac probe MS` reads `DAC_FIFOSTA`
+  about every 3 µs in thread mode (a ≈ 1 µs pause between reads) and
+  counts the free sample pairs, the *full* flag, the DMA channels busy at
+  low points and the time the probe was preempted, and over the window
+  the DAC DMA's frames and `DAC_FIFO0_CNT` (the DAC's own sample
+  counter); `dac rate` the DMA's frames and the time between two calls;
+  `tone SECS` a 1,378 Hz tone from RAM through `PcmOut` (no card I/O);
+  `dac width 16|32` `FIFOCTL` bit 7 live.
+* **Found**: with the RAM tone and nothing else, the DMA moved **44,148
+  frames/s** while the DAC's counter said **88,200 samples/s** (44,100
+  frames): ≈ 43–48 frames a second went nowhere, and the FIFO read *full*
+  ≈ 56 times a second. The FIFO's DMA width (`DAC_FIFOCTL` bit 7) was 0
+  (32-bit) with the channel writing 16-bit samples (as the Rockbox port;
+  the vendor sets it, U-AUD-7). `dac width 16` live: full ≈ 0–1 a second,
+  the DMA's frames = the counter's (44,100–44,108 per 1 s probe). In 10–15 s
+  `dac rate` windows (frames/s): RAM tone 44,142.5 → **44,098.7**; with
+  key-driven UI redraws and paging 44,142.6 → **44,099.5**; with USB
+  screenshot reads 44,142.0 → **44,099.4**; the WAV tone from the card
+  44,143.1 → **44,098.9**. At 16 kHz (speech alone, 1.5 s probes) 16,016–
+  16,019 → 16,000–16,003 against the counter's 16,001. The loss does not
+  depend on traffic; its timing does not repeat exactly (the owner's "not
+  perfect distribution"); dropping zeros in silence is inaudible. U-AUD-10's
+  "DAC rate +0.15 %" was this: the DAC plays 44,099 Hz.
+* **Starvation (the hypothesis) refuted**: free pairs never above 8 of 16
+  in any probe (never near empty), with card refills, LCD flushes, pager
+  loads and USB; the DMA's pace with the width right equals the DAC's
+  within 1 frame a second under all of them. Not looked at further: DMA
+  priorities and burst sizes (no effect to explain), the interrupt
+  latency of the reload (reload mode re-arms in hardware; the interrupt
+  only counts).
+* **No loopback**: the ADC has no route from the DAC's output (U-AUD-6:
+  only ADC → DAC mixing in `DIGCTL`; the board's inputs are the microphone
+  and the tuner): the DAC's own sample counter served instead.
+* **Fix**: `dac::power_up` sets bit 7 with the DMA request
+  (`atj2157_pac::dac::FIFOCTL_DMA_16` = `0x92`; `FIFOCTL` reads `0x93`),
+  as the vendor's stream start. Test `atj2157-pac`
+  `regress_dac_fifo_dma_width_did_not_match_the_channel`; on the player
+  journey `dac_pace` (`tone 14`, `dac rate` → `hz=` 44,090–44,109).
+
+**Speech: silenced below the ring, bit-exact above it.**
+
+* **Tap** (`ui speech` `tap=`/`tapok=`, `ui say TEXT` without the reader):
+  count and CRC-32 of the samples the card task takes from the speech ring
+  (pre-mixer), the mixer's output to the PCM ring (post-mixer) and what
+  the DMA fetched (read back from the ring before the writer or the
+  clearing reuse the slots); on the host `cargo run -p orpheus-tts
+  --example say -- -r 16000 -m --crc N TEXT` (new `--crc`).
+* **Found**: `clear_ahead` (speech alone) silenced "one half ahead of the
+  writer"; the writer runs two halves ahead (the speech renders far faster
+  than 16 kHz), so that was the half the DMA was playing: 64–96 ms of
+  every 96 ms half. "The quick brown fox jumps over the lazy dog."
+  (53,104 samples): pre = post = the host's CRC; played: 41,757 zero
+  frames against 10,894 written, CRC different; 37,336 frames (70 %)
+  cleared before the DMA reached them.
+* **Fix**: the cleared span ends at the DMA's place one lap on
+  (`orpheus_audio::pcm::Book::stale_span`, host-tested:
+  `regress_speech_alone_cleared_the_half_being_played`,
+  `stale_span_never_clears_written_frames_and_covers_what_a_late_writer_leaves`).
+* **Proof on the final image** (`fb5881d0`), the first utterance after a
+  start with the reader off: pre, post and played all `f85ab559` over
+  `0xcf70` samples, zeros `0x2aab` written and played: the host's run 0.
+  On `fa939cd2` the second and third utterances matched the host's runs 1
+  and 2 (`6303bcb1`, `3c43cd17`; one speaker's flutter phases carry over
+  between utterances, so run k is the k-th since the start). The
+  reader's own "Home. Music, button, 1 of 13" and "Files, button, 2 of
+  13" `tapok=1`; keys that cut the speech take frames back (tap differs
+  by design). The speech's rate is right (16,000 Hz at the DAC) and the
+  batches leave no gaps (`late=0`, played = rendered). The FIFO loss
+  above also hit the speech (≈ 16 frames/s). Over music (resampler and
+  mixer into the music's blocks) nothing was cleared; not tapped; its
+  joins stay TTS-3b's open item. Journey `speech_tap` (`tapok=1`;
+  `late=` counts since the start, so it is not checked).
+
+**A mistake of mine, recovered by itself**: while testing USB traffic I
+read `0x00200000` with `dev mem` in a loop. That is the paged code window:
+the player reset (no fault record), and the loop kept reading through
+the next starts, so the boot counter ran out and stage 2 started slot A
+(the previous diagnostic image, healthy). Nothing else changed; I
+reinstalled and used `dev shot` for USB traffic. Noted in 01 §9.
+
+**Final image** `5c8dac2a` in slot A (`DAC_FIFOCTL` reads `0x93`): `dac
+rate` 44,099 Hz during the MP3 *01 Aria (complete)*, also with key-driven
+UI traffic (44,099.0) and USB screenshot reads (44,099.9); journeys
+`dac_pace` (`hz=44100`) and `speech_tap` (`tapok=1`). Kept for the
+checks: `tone SECS`, `dac rate`, `ui say TEXT` (developer channel) and
+the tap, which counts only after a `ui say` (≈ 100 cycles a sample per
+CRC). Room: code 128/128 with **1,218 B free** (was 1,322; `dac_rate` and
+`speech::say` cold), rodata 63/64, resident 61,180 B (budget 61,440),
+static stack margin 4,268 B (unchanged).
+
+**Gate**: host `cargo fmt --all --check`, `cargo clippy --workspace
+--all-targets -- -D warnings`, `cargo test --workspace` **2,332 passed,
+0 failed, 14 ignored**, `settings-matrix --check` (184 settings, 0
+errors); fw fmt, `cargo clippy --workspace --release -- -D warnings`
+(also `-p firmware --no-default-features`), `cargo xtask build`,
+`check-resident` (ok, 64 sections from 21 roots), `size --check`, `stack
+--check` (margin 4,268 B), `cargo xtask test pagelink` passed. **On the
+player**: `dev suite` 30 journeys: on `fb5881d0` 29 passed (`speech_tap`
+failed only on its first regex: `late=` counts since the start, 5 from
+`screen_reader` over music; `tapok=1`); on `5c8dac2a` 29 passed,
+`nowplaying` failed its first `status ~ ^playing` 1.5 s after `playdir`
+(the previous run's `storage_clear` had emptied the folder indexes, so the
+fixtures' folder was indexed again first) and passed rerun with `music`
+and `files` (3/3; idle Home 183 line loads/s); `/MIDI` (Bach prelude, 288
+MHz) **0 underruns** in 92 s; `dev soak music --minutes 15` **PASS**
+(18.3 min): line loads/s mean 2,004 / max 4,363 (previous 2,088 / 3,834),
+evictions/s max 3,922, underruns 0, DAC headroom min 724 frames, card
+errors 0, stack free min 5,256 B, CPU idle mean 50 % (previous 46 %), DAC vs host
+clock −445 ppm over 268 s. Card throughput untouched (no card or USB
+path changed). Settings at the end `701=1 d50=10470 e80=20992`, test
+session off; the reader, which was on (`d61=2897`, the owner's listening
+session), turned off with its chord as the brief asked.
+
+**For the owner / lead**: user checks 40 (ticks; also loudness and
+left/right, since the FIFO setting changes how samples enter the DAC)
+and 39 (speech alone and over music). Open: the joins over music
+(TTS-3b); why the mismatched width overflows (not needed for the fix);
+the vendor's `DAC_BIAS` A/B (U-AUD-17) if any hiss remains.
 
 ### 2026-11-28 — TTS-3b / AQ-0: continuous speech; the clicks were underruns the governor caused (worker, player)
 

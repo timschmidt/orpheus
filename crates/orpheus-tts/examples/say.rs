@@ -28,6 +28,7 @@ fn main() {
     let mut pitch = 0.0f32;
     let mut opts = Options::default();
     let mut words = false;
+    let mut crc_times = 0u32;
     let mut text = String::new();
     while let Some(a) = args.next() {
         let mut val = || args.next().unwrap_or_else(|| panic!("{a} needs a value"));
@@ -46,6 +47,7 @@ fn main() {
             "-m" => channels = 1,
             "--spell" => opts.spell = true,
             "--words" => words = true,
+            "--crc" => crc_times = val().parse().expect("times"),
             "-" => {
                 std::io::stdin().read_to_string(&mut text).expect("stdin");
             }
@@ -62,6 +64,10 @@ fn main() {
     }
     let cfg = Config { rate, channels, voice: voice.with_pitch(pitch), speed, seed: 0x5EED };
     let mut sp = Speaker::new(cfg, opts);
+    if crc_times > 0 {
+        crc_runs(&mut sp, &text, crc_times);
+        return;
+    }
     let mut pcm: Vec<i16> = Vec::new();
     let mut block = vec![0i16; 1024 * usize::from(channels)];
     let mut rest = text.as_bytes();
@@ -97,6 +103,44 @@ fn main() {
         voice.name,
         speed.as_f32()
     );
+}
+
+/// `--crc N` (AQ-0b): the text spoken `N` times by one speaker as the
+/// player's speech task does (all of it fed, then rendered in 1,024-sample
+/// batches), each time the sample count and the CRC-32 state from `!0`
+/// over the 16-bit samples little-endian — the player's `ui speech`
+/// `tap=` pre/post fields (hex) for the same text and settings
+/// (`-r 16000 -m`).
+fn crc_runs(sp: &mut Speaker, text: &str, times: u32) {
+    for k in 0..times {
+        let mut rest = text.as_bytes();
+        while !rest.is_empty() {
+            let n = sp.feed(rest);
+            if n == 0 {
+                break;
+            }
+            rest = &rest[n..];
+        }
+        sp.finish();
+        let (mut n, mut crc) = (0u32, u32::MAX);
+        let mut block = [0i16; 1024];
+        loop {
+            let got = sp.render(&mut block, |_, _| {});
+            for s in &block[..got] {
+                n += 1;
+                for &b in &s.to_le_bytes() {
+                    crc ^= u32::from(b);
+                    for _ in 0..8 {
+                        crc = (crc >> 1) ^ (0xEDB8_8320 & (crc & 1).wrapping_neg());
+                    }
+                }
+            }
+            if got < block.len() || sp.is_idle() {
+                break;
+            }
+        }
+        println!("run {k}: n={n:x} crc={crc:08x}");
+    }
 }
 
 fn write_wav(path: &str, rate: u32, channels: u8, pcm: &[i16]) -> std::io::Result<()> {

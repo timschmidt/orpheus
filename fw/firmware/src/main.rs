@@ -50,6 +50,9 @@ mod speech {
         false
     }
 
+    /// Developer `ui say` (AQ-0b) in a build without speech.
+    pub fn say(_: &str) {}
+
     /// Developer `ui speech` in a build without it.
     pub fn status_reply() {
         crate::audio::reply(|r| {

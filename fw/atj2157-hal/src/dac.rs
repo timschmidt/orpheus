@@ -141,10 +141,17 @@ pub fn power_up(rate: u32, volume: u8) {
     // 7 the file's level within 1 dB (01-hardware §9, 2026-11-24).
     set_pa_gain(PA_GAIN_MUSIC);
     set_volume(volume, volume);
-    // FIFO fed by DMA from now on (vendor 0x195C).
+    // FIFO fed by DMA from now on (vendor 0x195C), its DMA width 16 bits
+    // to match the channel's (bit 7, `DACFIFO01_DMAWIDTH`, [DS] §8.1.4.2:
+    // "match width DMA width"; the vendor sets it for 16-bit PCM,
+    // B0:0x0D80055C). AQ-0b, 2026-11-28: left at 32 bits (as the Rockbox
+    // port does) the FIFO ran full ≈ 56 times a second and the DMA moved
+    // 44,142 frames a second into a DAC that plays 44,100 (its sample
+    // counter `DAC_FIFO0_CNT`): ≈ 43 frames a second lost, a tick each
+    // time in a tone — the owner's ≈ 10 ticks a second.
     FIFOCTL.clear_bits(0x11);
     FIFOCTL.set_bits(1);
-    FIFOCTL.set_bits(0x12);
+    FIFOCTL.set_bits(atj2157_pac::dac::FIFOCTL_DMA_16);
 }
 
 /// Digital volume per channel (0 = mute, 0xBF = 0 dB), with the vendor's

@@ -103,8 +103,9 @@ pub mod fifoctl {
     /// FIFO1 run: 0 holds the FIFO in reset. \[DS\]
     pub const DAF1_RST: u32 = bit(8);
     /// DMA width of both FIFOs: 0 32-bit, 1 16-bit (match the DMA width).
-    /// \[DS\]. Vendor sets it for 16-bit samples \[code\]; the port leaves 0 with
-    /// 16-bit DMA mode `0x00148B00` and plays correctly \[HW\].
+    /// \[DS\]. Vendor sets it for 16-bit samples \[code\]. The port leaves 0
+    /// with 16-bit DMA mode `0x00148B00`; that plays, but the FIFO overflows
+    /// (≈ 43 frames a second lost at 44.1 kHz, AQ-0b 2026-11-28) \[HW\].
     pub const DMAWIDTH: u32 = bit(7);
     /// FIFO0 input: [`IS_CPU`] / [`IS_DMA`]. \[DS\] \[HW\]
     pub const DAF0_IS: Field = Field::bits(5, 4);
@@ -305,6 +306,11 @@ pub const PORT_DIGCTL_ON: u32 = VENDOR_DIGCTL_ON | digctl::ENDITH;
 pub const PORT_FIFOCTL_CPU_CLEAR: u32 = fifoctl::DAF0_DEN | fifoctl::DAF0_IEN | fifoctl::DAF0_IS.mask();
 /// `FIFOCTL |= 0x12` after the ramp: DMA request + DMA input. Port, vendor \[HW\]
 pub const VENDOR_FIFOCTL_DMA: u32 = fifoctl::DAF0_DEN | (fifoctl::IS_DMA << 4);
+/// What Orpheus sets after the ramp for its 16-bit DMA
+/// ([`crate::dma::VENDOR_MODE_DAC_16`]): [`VENDOR_FIFOCTL_DMA`] and the
+/// FIFOs' DMA width 16 bits, as the vendor's stream start (`FIFOCTL |=
+/// fmt16 << 7`, audio.md §2.4) \[code\] \[HW\] (AQ-0b).
+pub const FIFOCTL_DMA_16: u32 = VENDOR_FIFOCTL_DMA | fifoctl::DMAWIDTH;
 /// Volume control bits written with every volume change (`0x33700`): ADJ_CNT
 /// 0x33 plus ZCEN, ZCTOEN, SOFT_STEP_EN. audio.md §2.3 \[code\], port \[HW\].
 pub const VENDOR_VOL_RAMP: u32 = (0x33 << 12) | vol::SOFT_STEP_EN | vol::ZCTOEN | vol::ZCEN;
@@ -354,6 +360,22 @@ pub const VENDOR_ANTIPOP_STEP: u32 = 0xFFFF_FFFF / 4800;
 mod tests {
     use super::*;
     use crate::testutil::*;
+
+    /// Regression (AQ-0b, 2026-11-28; "ticking about 10 times a second" in
+    /// a 1 kHz tone and in music, none in digital silence, `underruns=0`):
+    /// the DAC FIFO's DMA width was left at 32 bits while the channel
+    /// writes 16-bit samples. The FIFO then ran full ≈ 56 times a second
+    /// and the DMA moved 44,142 frames a second into a DAC that plays
+    /// 44,100 (`DAC_FIFO0_CNT`): ≈ 43 frames a second dropped. The width
+    /// must match the channel's `TWS`.
+    #[test]
+    fn regress_dac_fifo_dma_width_did_not_match_the_channel() {
+        let tws = (crate::dma::VENDOR_MODE_DAC_16 >> 20) & 3;
+        assert_eq!(tws, 1, "the DAC channel writes 16-bit samples");
+        assert_ne!(FIFOCTL_DMA_16 & fifoctl::DMAWIDTH, 0, "so the FIFOs take 16-bit DMA writes");
+        assert_eq!(FIFOCTL_DMA_16 & !fifoctl::DMAWIDTH, VENDOR_FIFOCTL_DMA);
+        assert_eq!(FIFOCTL_DMA_16, 0x92);
+    }
 
     #[test]
     fn port_addresses() {

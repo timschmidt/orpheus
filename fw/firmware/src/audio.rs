@@ -912,6 +912,14 @@ static PLAYED: AtomicU32 = AtomicU32::new(0);
 /// furthest behind), at half boundaries and at the loop's chore checks.
 static HEAD_MIN: core::sync::atomic::AtomicI32 = core::sync::atomic::AtomicI32::new(i32::MAX);
 
+/// Frames the DAC's DMA has fetched since it started (halves · `HALF` +
+/// its place; AQ-0b `dac rate`).
+#[must_use]
+pub fn dma_frames() -> u32 {
+    let r = PcmOut::reading();
+    r.played.wrapping_mul(HALF as u32).wrapping_add(r.at)
+}
+
 /// Take the headroom low-water mark (reset to "none").
 pub fn take_head_min() -> u32 {
     HEAD_MIN.swap(i32::MAX, Ordering::Relaxed) as u32
@@ -3305,6 +3313,30 @@ async fn alert_tone(out: &mut PcmOut) {
     out.finish().await;
 }
 
+/// AQ-0b `tone SECS`: [`SINE`] (1,378 Hz at 44.1 kHz, −12 dBFS, exactly
+/// periodic) from RAM through the normal [`PcmOut`] path for `SECS`
+/// seconds (at most 120), no card I/O: the DAC's pace and FIFO with the
+/// card task doing nothing else (`dac rate`, journey `dac_pace`). `stop`
+/// ends it.
+#[inline(never)]
+async fn ram_tone(secs: u32) {
+    let mut out = PcmOut::new();
+    dac::set_rate(44_100);
+    let frames = secs.clamp(1, 120) * 44_100;
+    STOP.store(false, Ordering::Relaxed);
+    for n in 0..frames {
+        if n % 4096 == 0 && STOP.load(Ordering::Relaxed) {
+            break;
+        }
+        let s = u32::from(SINE.get(n as usize % SINE.len()).copied().unwrap_or(0) as u16);
+        out.push(s | s << 16).await;
+    }
+    out.finish().await;
+    reply(|w| {
+        w.s(b"tone done underruns=").u(u64::from(UNDERRUNS.load(Ordering::Relaxed)));
+    });
+}
+
 /// Write the queue to `/.orpheus/queue.bin` (encoded in `arena`, free
 /// decoder-arena memory: 2,068 bytes for 256 items). True if written.
 async fn save_queue(vol: &mut Volume<'static, Card>, arena: &mut [u8], srv: &Server) -> bool {
@@ -4191,6 +4223,8 @@ async fn idle(vol: &mut Volume<'static, Card>, ring: &mut Ring, arena: &mut [u8]
                     w.s(b"fcreate failed: not in the demo tree");
                 });
             }
+        } else if let Some(a) = text.strip_prefix("tone ") {
+            Apart(ram_tone(a.trim().parse().unwrap_or(10))).await;
         } else if let Some(a) = text.strip_prefix("card timing") {
             // U-SD-1: the high-speed timing trials (`crate::bench`).
             Apart(crate::bench::hs_scan(vol, arena, a)).await;
