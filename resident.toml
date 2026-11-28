@@ -209,6 +209,36 @@ symbols = [
     "orpheus_apps::screens::system::*",
     "orpheus_apps::screens::edit::*",
     "orpheus_apps::screens::library::*",
+    # Their event and enter handlers (PG-3): `event_of`/`enter_of` are
+    # generic over the screen, so their names start with
+    # `orpheus_apps::screens::` and the screens' own patterns missed them.
+    "orpheus_apps::screens::e*_of::<*, orpheus_apps::screens::auth::*",
+    "orpheus_apps::screens::e*_of::<*, orpheus_apps::screens::bluetooth::*",
+    "orpheus_apps::screens::e*_of::<*, orpheus_apps::screens::clocks::*",
+    "orpheus_apps::screens::e*_of::<*, orpheus_apps::screens::drive::*",
+    "orpheus_apps::screens::e*_of::<*, orpheus_apps::screens::steps::*",
+    "orpheus_apps::screens::e*_of::<*, orpheus_apps::screens::system::*",
+    "orpheus_apps::screens::e*_of::<*, orpheus_apps::screens::edit::*",
+    "orpheus_apps::screens::e*_of::<*, orpheus_apps::screens::library::*",
+    "orpheus_apps::screens::e*_of::<*, orpheus_apps::screens::update::*",
+    # Storage care (Settings › Storage: check, clear, format), the USB
+    # drive's image map (once per session), the authenticator's file, the
+    # developer channel's test tone and recording delete (PG-3).
+    "firmware::care::*",
+    "*firmware::frame::Own<firmware::care::*",
+    "*firmware::audio::Apart<firmware::care::*",
+    "firmware::drive::*",
+    "*firmware::audio::Apart<firmware::drive::map*",
+    "*firmware::frame::Own<firmware::audio::otp_file*",
+    "*firmware::audio::Apart<firmware::audio::ram_tone*",
+    "*firmware::frame::Own<firmware::rec::delete*",
+    # The radio's item on air (FM-2): the RadioText patterns with their
+    # slogans, and the RT+ names cut from a stable text: a few times a
+    # minute, from the radio task (no deadline).
+    "orpheus_fm::item::*",
+    "*<orpheus_fm::item::*",
+    "<orpheus_fm::rds::Rds>::resolve",
+    "<orpheus_fm::rds::Rds>::offer",
     # The rest of Books (05 §7.15): the shelf and the desk's jobs, the
     # layout, its screens, the firmware glue, and generic code instantiated
     # for Books' types only.
@@ -217,6 +247,21 @@ symbols = [
     "firmware::books::*",
     "*firmware::books::*",
     "orpheus_apps::screens::books::*",
+    "orpheus_apps::screens::e*_of::<*, orpheus_apps::screens::books::*",
+    # Key handling of the Recorder, Radio, Pictures and text screens (PG-3;
+    # a key at a time: the recording, the tuner and the decoders are not
+    # here), the screen reader's descriptions (once per move, reader on)
+    # and the menu's build (once per Menu key).
+    "orpheus_apps::screens::recorder::*",
+    "orpheus_apps::screens::radio::*",
+    "orpheus_apps::screens::pictures::*",
+    "orpheus_apps::screens::text::*",
+    "orpheus_apps::screens::e*_of::<*, orpheus_apps::screens::recorder::*",
+    "orpheus_apps::screens::e*_of::<*, orpheus_apps::screens::radio::*",
+    "orpheus_apps::screens::e*_of::<*, orpheus_apps::screens::pictures::*",
+    "orpheus_apps::screens::e*_of::<*, orpheus_apps::screens::text::*",
+    "<orpheus_apps::screens::AppScreen as orpheus_ui::nav::Screen<*>>::describe",
+    "<orpheus_ui::shell::Shell<*>>::build_menu",
     # The developer channel's commands and replies (the lead's tools; the
     # warmest: polled during tests).
     "*::test_command",
@@ -274,6 +319,11 @@ exclude = [
     "firmware::update::install_file*",
     "<sha2::Sha256 as digest::Update>::update",
     "sha2::sha256::*",
+    # PG-3: its poll has a load inside an IT block that ends in a call
+    # (`ldrhne` … `bleq`), which the trampoline cannot run: fatal should
+    # the load's address ever share its line (it reads the future's own
+    # state in SRAM0, but the audit cannot tell).
+    "*firmware::frame::Own<firmware::care::format_card*",
 ]
 
 [bin.bringup-pagetoy]

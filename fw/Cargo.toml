@@ -22,8 +22,27 @@ manual_is_multiple_of = "allow"
 [workspace.dependencies]
 orpheus-proto = { path = "../crates/orpheus-proto" }
 
+# PG-3 (2026-11-28): "z" for everything but the crates below, which keep
+# "s". Measured (`cargo xtask build`, `layout.json`): paged code 1,237,278
+# → 1,142,330 B with FM-2 merged (the firmware crate -17 KB, apps -10,
+# Books -14, UI -12, img -7, games -5, USB -6, fs -4), constants
+# unchanged, the "s" crates' code byte-identical. Generic code is compiled in the crate that
+# instantiates it: the firmware crate's "z" is what shrinks apps, UI and
+# Books, so "z" for those crates alone saved 4 KB (PG-1: 14.6 KB). Fat LTO
+# runs one pipeline at the root's level, whose inline threshold ("z": 5)
+# applies to every caller; `-inline-threshold=50` in `.cargo/config.toml`
+# gives the "s" crates back the 50 they had (callers built "z" carry
+# `minsize`, which caps it at 5 again), and `-enable-machine-outliner=
+# never` keeps "z" from outlining (shared fragments would scatter the
+# clusters' lines and hide frames from `xtask stack`). Measured and not
+# kept: everything "z" with the outliner, its default (code -215 KB, but
+# the hot crates changed and the resident image +12 KB, over budget:
+# `nor::program_page`'s `copy_from_slice` out of line, its panic path and
+# `core::fmt` resident); these "s" crates and the outliner (-169 KB; the
+# outlined fragments of resident code resident too); `-enable-machine-
+# outliner=always` with all "s" (-11 KB).
 [profile.release]
-opt-level = "s"
+opt-level = "z"
 lto = "fat"
 codegen-units = 1
 panic = "abort"
@@ -32,6 +51,105 @@ overflow-checks = false
 
 [profile.release.package.stage2]
 opt-level = "z"
+
+# "s": the decoders: per frame, in `hot.toml` clusters.
+[profile.release.package.orpheus-codec-mp3]
+opt-level = "s"
+
+[profile.release.package.orpheus-codec-flac]
+opt-level = "s"
+
+[profile.release.package.orpheus-codec-opus]
+opt-level = "s"
+
+[profile.release.package.orpheus-codec-vorbis]
+opt-level = "s"
+
+[profile.release.package.orpheus-codec-speex]
+opt-level = "s"
+
+[profile.release.package.orpheus-codec-wav]
+opt-level = "s"
+
+[profile.release.package.orpheus-ogg]
+opt-level = "s"
+
+[profile.release.package.orpheus-codecs]
+opt-level = "s"
+
+# "s": the PCM path, the DSP chain, the synthesiser and the speech voice.
+[profile.release.package.orpheus-audio]
+opt-level = "s"
+
+[profile.release.package.orpheus-dsp]
+opt-level = "s"
+
+[profile.release.package.orpheus-synth]
+opt-level = "s"
+
+[profile.release.package.orpheus-midi]
+opt-level = "s"
+
+[profile.release.package.orpheus-tts]
+opt-level = "s"
+
+# "s": per accelerometer sample.
+[profile.release.package.orpheus-steps]
+opt-level = "s"
+
+# "s": the key scanner's step.
+[profile.release.package.orpheus-input]
+opt-level = "s"
+
+# "s": the clock governor.
+[profile.release.package.orpheus-power]
+opt-level = "s"
+
+# "s": card and USB throughput (the owner's priority, 06 §2.4).
+[profile.release.package.orpheus-fs]
+opt-level = "s"
+
+[profile.release.package.orpheus-sdcard]
+opt-level = "s"
+
+[profile.release.package.orpheus-usb]
+opt-level = "s"
+
+[profile.release.package.embassy-usb]
+opt-level = "s"
+
+# "s": the executors, timers and wakers.
+[profile.release.package.embassy-executor]
+opt-level = "s"
+
+[profile.release.package.embassy-time]
+opt-level = "s"
+
+[profile.release.package.embassy-sync]
+opt-level = "s"
+
+[profile.release.package.embassy-futures]
+opt-level = "s"
+
+# "s": an update's data path (PG-2b: SHA-256 per 64-byte block).
+[profile.release.package.sha2]
+opt-level = "s"
+
+[profile.release.package.sha1]
+opt-level = "s"
+
+# "s": the hardware crates: the pager, interrupt handlers, drivers.
+[profile.release.package.orpheus-pager]
+opt-level = "s"
+
+[profile.release.package.atj2157-hal]
+opt-level = "s"
+
+[profile.release.package.atj2157-pac]
+opt-level = "s"
+
+[profile.release.package.yoton-bsp]
+opt-level = "s"
 
 [profile.dev]
 panic = "abort"

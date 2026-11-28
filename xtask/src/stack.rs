@@ -393,7 +393,7 @@ pub(crate) fn load(elf: &Path, map: &Path) -> Result<Analysis> {
             c.push((i, false));
         }
     }
-    let sites: Vec<Vec<(u32, String)>> =
+    let mut sites: Vec<Vec<(u32, String)>> =
         (0..n).map(|i| if g.kinds[i] == Kind::Code { g.indirect_branches(i) } else { Vec::new() }).collect();
     let mut insn = BTreeMap::new();
     for l in text.lines().filter(|l| l.starts_with("  ")) {
@@ -413,6 +413,27 @@ pub(crate) fn load(elf: &Path, map: &Path) -> Result<Analysis> {
             );
         }
     }
+    // Calls through a register loaded from the function's own literal
+    // pool are direct calls (PG-3: opt-level "z" calls a function three or
+    // more times in a block through `BLX rN`, a 16-bit encoding).
+    for i in 0..n {
+        let start = g.nodes[i].addr;
+        sites[i].retain(|(a, d)| {
+            if jump_table_site(&insn, start, *a, d) {
+                return false;
+            }
+            let Some(t) = literal_callee(&insn, start, *a, d, |w| g.word(w)).and_then(|t| g.function_at(t))
+            else {
+                return true;
+            };
+            let tail = !d.starts_with("blx");
+            if !calls[i].contains(&(t, tail)) {
+                calls[i].push((t, tail));
+            }
+            false
+        });
+        calls[i].sort_unstable();
+    }
     let names = (0..n).map(|i| g.label(i)).collect();
     let labels = g.nodes.iter().map(|s| s.symbols.iter().map(|y| demangle(&y.name)).collect()).collect();
     let data = std::fs::read(elf)?;
@@ -424,6 +445,111 @@ pub(crate) fn load(elf: &Path, map: &Path) -> Result<Analysis> {
     };
     let cg = CallGraph { names, frame, calls, sites, bounded_cycle: vec![false; n] };
     Ok(Analysis { cg, labels, insn, stack, secs: g.nodes, kinds: g.kinds })
+}
+
+/// `mov pc, rN` with `rN` = `adr rN, …` plus an index (`add rN, rN, rM,
+/// lsl #2`): a jump into a table of branches inside the function (PG-3:
+/// opt-level "z" emits these for `match`), not a call.
+pub fn jump_table_site(insn: &BTreeMap<u32, String>, start: u32, site: u32, text: &str) -> bool {
+    let Some(reg) = text.strip_prefix("mov pc, ") else { return false };
+    let mut reg = reg.trim().to_string();
+    for (_, t) in insn.range(start..site).rev().take(8) {
+        let mut parts = t.splitn(2, ' ');
+        let op = parts.next().unwrap_or("");
+        let ops: Vec<&str> = parts.next().unwrap_or("").split(',').map(str::trim).collect();
+        if ops.first() != Some(&reg.as_str()) {
+            continue;
+        }
+        // `add rD, rBase, rIndex, lsl #2`: follow the base.
+        if (op == "add" || op == "add.w") && ops.len() >= 3 {
+            reg = ops[1].to_string();
+            continue;
+        }
+        return op == "adr" || op == "adr.w";
+    }
+    false
+}
+
+/// The function an indirect branch `site` (`blx rN`, `bx rN`, `mov pc,
+/// rN`) of the function starting at `start` calls when `rN` holds an
+/// address from the function's literal pool: the nearest instruction
+/// before it that writes `rN` is `ldr rN, [pc, #imm]` (or a `mov rN, rM`
+/// from such a register), and `word` reads that literal. Linear, back to
+/// the function's start; a call in between clobbers r0–r3, r12 and lr;
+/// anything else that writes the register (other loads, arithmetic,
+/// `pop`/`ldm`, writeback) leaves the site unresolved.
+pub fn literal_callee(
+    insn: &BTreeMap<u32, String>,
+    start: u32,
+    site: u32,
+    text: &str,
+    word: impl Fn(u32) -> Option<u32>,
+) -> Option<u32> {
+    let mut reg = text.rsplit([' ', ',']).next()?.to_string();
+    if reg == "pc" || reg == "lr" {
+        return None;
+    }
+    let regs_in = |list: &str, r: &str| list.split([',', ' ', '{', '}']).any(|x| x == r);
+    for (&a, t) in insn.range(start..site).rev() {
+        let mut parts = t.splitn(2, ' ');
+        let op = parts.next().unwrap_or("");
+        let ops = parts.next().unwrap_or("").trim();
+        let first = ops.split(',').next().unwrap_or("").trim();
+        if op.starts_with("bl") {
+            if ["r0", "r1", "r2", "r3", "r12", "ip"].contains(&reg.as_str()) {
+                return None;
+            }
+            continue;
+        }
+        let base_written = ops.contains('!') || ops.contains("], #");
+        if base_written
+            && ops.split('[').nth(1).is_some_and(|b| regs_in(b.split(']').next().unwrap_or(""), &reg))
+        {
+            return None;
+        }
+        if (op.starts_with("pop") || op.starts_with("ldm")) && regs_in(ops, &reg) {
+            return None;
+        }
+        let two_dst = ["ldrd", "strexd", "umull", "smull", "umlal", "smlal", "vmov"];
+        if two_dst.iter().any(|p| op.starts_with(p))
+            && ops.split(',').nth(1).map(str::trim) == Some(reg.as_str())
+        {
+            return None;
+        }
+        if first != reg {
+            continue;
+        }
+        let no_write =
+            ["str", "cmp", "cmn", "tst", "teq", "it", "b", "cb", "push", "vst", "vcmp", "pld", "nop"];
+        if no_write.iter().any(|p| op.starts_with(p)) && !op.starts_with("bf") && !op.starts_with("bic") {
+            continue;
+        }
+        if op.starts_with("ldr")
+            && !op.starts_with("ldrb")
+            && !op.starts_with("ldrh")
+            && !op.starts_with("ldrs")
+        {
+            let m = ops.strip_prefix(first)?.trim_start_matches([',', ' ']);
+            let imm = m.strip_prefix("[pc, #")?.strip_suffix(']')?;
+            let (neg, imm) = imm.strip_prefix('-').map_or((false, imm), |v| (true, v));
+            let v = i64::from_str_radix(
+                imm.trim_start_matches("0x"),
+                if imm.starts_with("0x") { 16 } else { 10 },
+            )
+            .ok()?;
+            let lit = i64::from((a + 4) & !3) + if neg { -v } else { v };
+            return word(u32::try_from(lit).ok()?);
+        }
+        if op == "mov" || op == "mov.w" {
+            let src = ops.split(',').nth(1)?.trim();
+            if src.starts_with('r') && src[1..].chars().all(|c| c.is_ascii_digit()) {
+                reg = src.to_string();
+                continue;
+            }
+        }
+        return None;
+    }
+    None
 }
 
 impl Analysis {
@@ -936,6 +1062,79 @@ pub fn cmd(args: &mut Args) -> Result<String> {
     } else {
         format!("{verdict}; {} problems (--check fails)", errors.len())
     })
+}
+
+#[cfg(test)]
+mod literal_tests {
+    use super::*;
+
+    fn text(lines: &[(u32, &str)]) -> BTreeMap<u32, String> {
+        lines.iter().map(|&(a, t)| (a, t.to_string())).collect()
+    }
+
+    #[test]
+    fn calls_through_a_literal_register_are_direct() {
+        // `ldr.w r8, [pc, #0x10]` at 0x100: literal at 0x104 + 0x10.
+        let t = text(&[
+            (0x100, "ldr.w r8, [pc, #0x10]"),
+            (0x104, "movs r0, #0x1"),
+            (0x106, "blx r8"),
+            (0x108, "movs r0, #0x2"),
+            (0x10a, "blx r8"),
+            (0x10c, "mov r2, r8"),
+            (0x10e, "bx r2"),
+        ]);
+        let word = |a: u32| (a == 0x114).then_some(0x2001u32);
+        assert_eq!(literal_callee(&t, 0x100, 0x106, "blx r8", word), Some(0x2001));
+        assert_eq!(literal_callee(&t, 0x100, 0x10a, "blx r8", word), Some(0x2001));
+        assert_eq!(literal_callee(&t, 0x100, 0x10e, "bx r2", word), Some(0x2001));
+    }
+
+    #[test]
+    fn jump_tables_are_not_calls() {
+        // `firmware::audio::seek_to::{closure#0}` at opt-level "z".
+        let t = text(&[
+            (0x100, "adr.w r1, #16"),
+            (0x104, "ldr.w r12, [sp, #0xe0]"),
+            (0x108, "add.w r1, r1, r0, lsl #2"),
+            (0x10c, "mov pc, r1"),
+        ]);
+        assert!(jump_table_site(&t, 0x100, 0x10c, "mov pc, r1"));
+        // The fm task's poll: the base in another register.
+        let t = text(&[
+            (0x100, "adr.w r0, #20"),
+            (0x104, "lsls r5, r6, #0x14"),
+            (0x106, "add.w r2, r0, r1, lsl #2"),
+            (0x10a, "and r0, r6, #0x3"),
+            (0x10e, "mov pc, r2"),
+        ]);
+        assert!(jump_table_site(&t, 0x100, 0x10e, "mov pc, r2"));
+        let t = text(&[(0x100, "ldr r1, [r0, #0x4]"), (0x104, "mov pc, r1")]);
+        assert!(!jump_table_site(&t, 0x100, 0x104, "mov pc, r1"));
+        assert!(!jump_table_site(&t, 0x100, 0x104, "blx r1"));
+    }
+
+    #[test]
+    fn other_writes_leave_the_site_unresolved() {
+        let word = |_| Some(0x2001u32);
+        // A vtable slot.
+        let t = text(&[(0x100, "ldr r1, [r1, #0x8]"), (0x102, "blx r1")]);
+        assert_eq!(literal_callee(&t, 0x100, 0x102, "blx r1", word), None);
+        // A call clobbers r0-r3 in between.
+        let t = text(&[(0x100, "ldr r1, [pc, #0x8]"), (0x102, "bl 0x400"), (0x106, "blx r1")]);
+        assert_eq!(literal_callee(&t, 0x100, 0x106, "blx r1", word), None);
+        // Callee-saved registers survive it.
+        let t = text(&[(0x100, "ldr r4, [pc, #0x8]"), (0x102, "bl 0x400"), (0x106, "blx r4")]);
+        assert_eq!(literal_callee(&t, 0x100, 0x106, "blx r4", word), Some(0x2001));
+        // Reloaded by `pop`, or written by arithmetic.
+        let t = text(&[(0x100, "ldr r4, [pc, #0x8]"), (0x102, "pop {r4, r5}"), (0x104, "blx r4")]);
+        assert_eq!(literal_callee(&t, 0x100, 0x104, "blx r4", word), None);
+        let t = text(&[(0x100, "ldr r4, [pc, #0x8]"), (0x102, "adds r4, #0x1"), (0x104, "blx r4")]);
+        assert_eq!(literal_callee(&t, 0x100, 0x104, "blx r4", word), None);
+        // Nothing before it in the function.
+        let t = text(&[(0x100, "blx r4")]);
+        assert_eq!(literal_callee(&t, 0x100, 0x100, "blx r4", word), None);
+    }
 }
 
 #[cfg(test)]

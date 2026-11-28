@@ -172,7 +172,7 @@ impl Graph {
         self.bytes(addr, 2).map(|b| u16::from_le_bytes([b[0], b[1]]))
     }
 
-    fn word(&self, addr: u32) -> Option<u32> {
+    pub fn word(&self, addr: u32) -> Option<u32> {
         self.bytes(addr, 4).map(|b| u32::from_le_bytes([b[0], b[1], b[2], b[3]]))
     }
 
@@ -182,6 +182,12 @@ impl Graph {
         let n = *self.by_addr.get(i.checked_sub(1)?)?;
         let s = &self.nodes[n];
         (addr - s.addr < s.size).then_some(n)
+    }
+
+    /// The code node a Thumb function address (bit 0 set) starts.
+    pub fn function_at(&self, addr: u32) -> Option<usize> {
+        let n = self.node_at(addr & !1)?;
+        (addr & 1 == 1 && self.kinds[n] == Kind::Code && self.nodes[n].addr == addr & !1).then_some(n)
     }
 
     /// The node a reference to `addr` means: Thumb code addresses have bit
@@ -424,7 +430,10 @@ impl Graph {
             it = if it & 7 == 0 { 0 } else { (it & 0xE0) | ((it << 1) & 0x1F) };
             if hw1 & 0xFF00 == 0xBF00 && hw1 & 0xF != 0 {
                 it = (hw1 & 0xFF) as u8;
-            } else if reads_memory(hw1, hw2) && !never_bounced_load(hw1, hw2) {
+            } else if reads_memory(hw1, hw2)
+                && !never_bounced_load(hw1, hw2)
+                && !self.table_branch_on_own_table(pc, hw1, hw2)
+            {
                 loads += 1;
                 let code: Vec<u16> =
                     (0..bounce::FETCH_HALFWORDS as u32).map(|k| self.hw(pc + 2 * k).unwrap_or(0)).collect();
@@ -436,6 +445,17 @@ impl Graph {
             pc += len;
         }
         (loads, refused)
+    }
+
+    /// A `TBB`/`TBH` whose table follows it (literal data, by the mapping
+    /// symbols, right after it or after one alignment `NOP`): it reads its
+    /// own section's next bytes, on its own line or the next one of its
+    /// group, never on a constant's line. Opt-level "z" (PG-3) emits
+    /// `ADR Rn` + `TBB [Rn, Rm]` instead of `TBB [PC, Rm]`, which the
+    /// base-register rule in [`never_bounced_load`] does not see.
+    fn table_branch_on_own_table(&self, pc: u32, hw1: u16, hw2: u16) -> bool {
+        table_branch(hw1, hw2)
+            && [pc + 4, pc + 6].iter().any(|&at| self.mapping.binary_search(&(at, true)).is_ok())
     }
 
     /// Indirect branches in code node `n` (skipping literal data by the
@@ -518,6 +538,11 @@ pub fn never_bounced_load(hw1: u16, hw2: u16) -> bool {
             || hw1 & 0xFE10 == 0xEC10)
 }
 
+/// `TBB [Rn, Rm]` / `TBH [Rn, Rm, LSL #1]` (T1).
+pub fn table_branch(hw1: u16, hw2: u16) -> bool {
+    hw1 & 0xFFF0 == 0xE8D0 && hw2 & 0xFFE0 == 0xF000
+}
+
 /// Demangle a Rust symbol without its hash (names lld already demangled
 /// pass through).
 pub fn demangle(name: &str) -> String {
@@ -538,6 +563,17 @@ pub fn crate_of(demangled: &str) -> Option<&str> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn table_branches() {
+        // tbb [r2, r1]; tbh [r3, r2, lsl #1] (PG-3: `orpheus_hid::layout::stroke`).
+        assert!(table_branch(0xE8D2, 0xF001));
+        assert!(table_branch(0xE8D3, 0xF012));
+        assert!(reads_memory(0xE8D2, 0xF001));
+        // ldrex r0, [r1] is not one.
+        assert!(!table_branch(0xE851, 0x0F00));
+        assert!(!table_branch(0xE8D1, 0x0F4F));
+    }
 
     #[test]
     fn crate_names() {

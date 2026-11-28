@@ -168,6 +168,20 @@ pub struct PagesInfo {
     pub cold_loads: u32,
     #[serde(default)]
     pub cold_unbounceable: u32,
+    /// Room (PG-3): the code window's free bytes; the `[cold]` code that
+    /// pagelink brought back into the code window (it leaves again when the
+    /// window needs the room); the rodata window's free bytes (its groups'
+    /// unused ends: where that code would go); and what new code that
+    /// must stay in the code window can take before the build fails:
+    /// `code_free + min(cold_back, rodata_free)`.
+    #[serde(default)]
+    pub code_free: u32,
+    #[serde(default)]
+    pub cold_back: u32,
+    #[serde(default)]
+    pub rodata_free: u32,
+    #[serde(default)]
+    pub code_room: u32,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -534,6 +548,10 @@ impl Plan {
 /// code when the window is full ([`pack_cold_sharing`]).
 const SHARE_MIN_FREE: u32 = 1024;
 
+/// Constants up to this size join the group of a constant they refer to,
+/// or that refers to them, when it has room ([`pack_cold_sharing`]).
+const RELATED_MAX: u32 = 1024;
+
 /// The physical line of the rodata cache an address of the rodata window
 /// maps to (0–15: its offset in a 16 KiB group).
 const fn ro_line(va: u32) -> u32 {
@@ -635,6 +653,11 @@ fn align_up(v: u32, a: u32) -> u32 {
 /// it stays empty — unless the rodata window cannot hold the rest, then
 /// the code window fills up ([`place_cold`]).
 pub const CODE_RESERVE_PAGES: u32 = 1;
+
+/// `xtask build` warns when the room for code (`PagesInfo::code_room`) is
+/// below this (PG-3); `size --check` fails below `budgets.toml`
+/// `[firmware] code_room_min_bytes`.
+pub const ROOM_WARN_BYTES: u32 = 32 * 1024;
 
 /// Pack with only as much cold code in the rodata window as the code window
 /// needs: all of `cold` first (the code window must fit then), then the
@@ -917,9 +940,34 @@ pub fn pack_cold_sharing(
             MAX_CODE_PAGES * PAGE_SIZE
         );
     }
+    // Small constants that refer to each other (a table of pointers and
+    // what it points to) go into one group when it has room: in two
+    // groups at the same offset they share a physical line, and code that
+    // reads one, then the other (`FontId::font`'s switch table, then the
+    // `Font`), loads both lines every time (PG-3, 2026-11-28).
+    let mut related: BTreeMap<usize, Vec<usize>> = BTreeMap::new();
+    for (a, es) in g.edges.iter().enumerate() {
+        if g.kinds[a] != Kind::Rodata {
+            continue;
+        }
+        for &b in es {
+            if g.kinds[b] == Kind::Rodata {
+                related.entry(a).or_default().push(b);
+                related.entry(b).or_default().push(a);
+            }
+        }
+    }
+    let mut group_of: BTreeMap<usize, usize> = BTreeMap::new();
     for (n, _) in order(paged(Kind::Rodata)) {
         let s = &g.nodes[n];
-        let fit = plan.groups.iter().position(|(_, used)| align_up(*used, s.align) + s.size <= RO_GROUP_SIZE);
+        let room = |gi: usize| align_up(plan.groups[gi].1, s.align) + s.size <= RO_GROUP_SIZE;
+        let kin = (s.size <= RELATED_MAX)
+            .then(|| related.get(&n))
+            .flatten()
+            .and_then(|v| v.iter().filter_map(|m| group_of.get(m).copied()).find(|&gi| room(gi)));
+        let fit = kin.or_else(|| {
+            plan.groups.iter().position(|(_, used)| align_up(*used, s.align) + s.size <= RO_GROUP_SIZE)
+        });
         let gi = match fit {
             Some(i) => i,
             None => {
@@ -931,6 +979,7 @@ pub fn pack_cold_sharing(
         let off = align_up(*used, s.align);
         secs.push((n, off));
         *used = off + s.size;
+        group_of.insert(n, gi);
     }
     // Cold code: groups of its own after the constants' (whole pages of
     // executable code), first fit in crate and link order. Of the groups
@@ -1477,6 +1526,11 @@ pub fn run(o: &Options) -> Result<Layout> {
         .filter(|&&(n, _)| g1.kinds[n] == Kind::Code)
         .map(|&(n, _)| g1.nodes[n].size)
         .sum();
+    let code_free = (MAX_CODE_PAGES * PAGE_SIZE).saturating_sub(plan.code_size);
+    let cold_back: u32 = cold_all.difference(&cold).map(|&n| g1.nodes[n].size).sum();
+    let rodata_used: u32 = plan.all_groups().map(|(_, u)| *u).sum();
+    let rodata_free = (MAX_RO_GROUPS * RO_GROUP_SIZE).saturating_sub(rodata_used);
+    let code_room = code_free + cold_back.min(rodata_free);
     let layout = Layout {
         format: 1,
         bin: o.bin.clone(),
@@ -1516,6 +1570,10 @@ pub fn run(o: &Options) -> Result<Layout> {
             cold_conflicts: plan.cold_conflicts,
             cold_loads,
             cold_unbounceable: unbounceable.len() as u32,
+            code_free,
+            cold_back,
+            rodata_free,
+            code_room,
         },
         groups,
         clusters: plan.clusters.clone(),
@@ -1559,6 +1617,16 @@ pub fn print_summary(l: &Layout) {
         window.saturating_sub(used),
         l.pages.code_filler
     ));
+    log(&format!(
+        "  room for code: {} B (code window free {} B, [cold] code back in it {} B, rodata window free {} B)",
+        l.pages.code_room, l.pages.code_free, l.pages.cold_back, l.pages.rodata_free
+    ));
+    if l.pages.code_room < ROOM_WARN_BYTES {
+        log(&format!(
+            "  warning: room for code {} B is below {ROOM_WARN_BYTES} B (`size --check` fails below budgets.toml code_room_min_bytes)",
+            l.pages.code_room
+        ));
+    }
     if l.pages.cold > 0 {
         log(&format!(
             "  cold code in the rodata window: {} pages ({} B, {} sections share a line with a constant they use; {} of {} loads cannot be bounced)",
@@ -2272,6 +2340,34 @@ sections = [".rodata.cst4"]
             let c = real.iter().find(|c| c.name == name).unwrap();
             assert!(c.resident_constants.is_some_and(|n| n >= 24), "{name}: resident_constants");
         }
+    }
+
+    /// PG-3 (2026-11-28): with the firmware at opt-level "z", MIDI under
+    /// Home's title marquee took 3,710 line loads/s instead of 3,280 (rodata
+    /// faults 1,395/s, was 663): `FontId::font`'s switch table (32 B, the
+    /// faces' addresses) went first fit into another group than the
+    /// `Font`s it points to, at the same offset (physical line 15), and
+    /// every glyph loaded both lines in turn. Related small constants now
+    /// share a group when it has room.
+    #[test]
+    fn regress_font_and_its_pointer_table_on_one_line_of_two_groups() {
+        let g = Graph::from_parts(
+            vec![
+                node(".rodata", ".rodata.big", 16_300, 4, Some("a::BIG")),
+                node(".rodata", ".rodata.big2", 16_000, 4, Some("a::BIG2")),
+                node(".rodata", ".rodata.font", 100, 4, Some("b::FONT")),
+                node(".rodata", ".rodata.table", 32, 4, Some("c::TABLE")),
+            ],
+            &[(3, 2)],
+        );
+        let r = Rules::parse("roots = []\n", "t").unwrap();
+        let (p, _) = classify(&g, &r, &[]);
+        let plan = pack(&g, &p, &[], &crates(&g)).unwrap();
+        let group = |n: usize| plan.groups.iter().position(|(secs, _)| secs.iter().any(|&(m, _)| m == n));
+        // First fit would take group 0 (84 B left) for the table, the font
+        // being in group 1.
+        assert_eq!(group(2), Some(1));
+        assert_eq!(group(3), Some(1), "the table joins the font it points to");
     }
 
     /// PG-2b (2026-11-27): a cold section that shares a physical line with

@@ -5,7 +5,11 @@ target = "thumbv7em-none-eabihf"
 # `sha2_backend_soft="compact"`: SHA-256/512 rounds as a loop, not
 # unrolled (the firmware-update check and OTP hash rarely; the unrolled
 # SHA-512 alone was 30.6 KB of paged code, SYN-3 2026-11-26).
-rustflags = ["-C", "target-cpu=cortex-m4", "-C", "link-arg=--nmagic", "--cfg", 'sha2_backend_soft="compact"']
+# `-inline-threshold=50 -enable-machine-outliner=never` (PG-3): the release
+# profile is "z" with the hot crates "s" (`fw/Cargo.toml`); fat LTO inlines
+# with the root's threshold, so the "s" crates get theirs (50) back here,
+# and "z" must not outline (`fw/Cargo.toml` has the measurements).
+rustflags = ["-C", "llvm-args=-inline-threshold=50 -enable-machine-outliner=never", "-C", "target-cpu=cortex-m4", "-C", "link-arg=--nmagic", "--cfg", 'sha2_backend_soft="compact"']
 # Saves every link for `cargo xtask pagelink` (which links again with the
 # generated paged layout without recompiling), then runs rust-lld unchanged.
 linker = "../tools/orpheus-ld"

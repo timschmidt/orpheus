@@ -386,7 +386,11 @@ by `xtask size --check`:
 * each mode pool partition;
 * stack: painted at boot, high-water mark reported by the HIL suite; the
   budget is the measured maximum + 25 %;
-* total firmware partition size per layout.
+* total firmware partition size per layout;
+* the room for code (PG-3): the code window's free bytes plus the
+  `[cold]` code pagelink brought back into it, capped by the rodata
+  window's free bytes (`code_room_min_bytes`, 16 KiB; `xtask build` warns
+  below 32 KiB; 02 §3.6), so the code window does not fill unnoticed.
 
 A change that exceeds a budget must either shrink something or raise the
 budget in the same commit with the measured numbers and the reason.

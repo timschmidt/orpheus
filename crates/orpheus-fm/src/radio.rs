@@ -345,6 +345,13 @@ impl Radio {
         &self.rds
     }
 
+    /// The station's programme type named for the Region setting (RBDS in
+    /// the United States, RDS elsewhere; "" for none).
+    #[must_use]
+    pub fn pty_name(&self) -> &'static str {
+        crate::pty::name(self.rds.pty(), self.cfg.region)
+    }
+
     #[must_use]
     pub const fn tuner(&self) -> &Tuner {
         &self.tuner
@@ -1285,6 +1292,27 @@ mod tests {
         run(&mut r, &mut chip, t, 2000);
         assert_eq!(r.rds().clock(), Some(utc + 60));
         assert_ne!(r.info().rds_seq, seq);
+    }
+
+    /// Settings › Radio › Region (`0x0701`) names the programme type
+    /// (FM-2): the same station's code 11 is "Rock music" in Europe (RDS)
+    /// and "Oldies" in the United States (RBDS); nothing else of the RDS
+    /// decoding depends on the region.
+    #[test]
+    fn pty_name_follows_region() {
+        let mut seen = std::vec::Vec::new();
+        for region in [Region::Europe, Region::UnitedStates, Region::World] {
+            let (mut r, mut chip, t) = started(region, 94_700);
+            run(&mut r, &mut chip, t, 3000);
+            assert_eq!(r.rds().pty(), 11);
+            seen.push((r.pty_name(), *r.rds()));
+        }
+        assert_eq!(seen[0].0, "Rock music");
+        assert_eq!(seen[1].0, "Oldies");
+        assert_eq!(seen[2].0, "Rock music");
+        assert_eq!(seen[0].1.ps(), seen[1].1.ps());
+        assert_eq!(seen[0].1.rt(), seen[1].1.rt());
+        assert_eq!(seen[0].1.item(), seen[1].1.item());
     }
 
     #[test]

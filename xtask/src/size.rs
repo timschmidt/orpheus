@@ -176,6 +176,10 @@ pub fn cmd(args: &mut Args) -> Result<String> {
         log(&format!("    {z:>7}  {n}"));
     }
     if let Some(l) = &layout {
+        log(&format!(
+            "  room for code             {:>8} bytes (code window free {}, [cold] back {}, rodata free {})",
+            l.pages.code_room, l.pages.code_free, l.pages.cold_back, l.pages.rodata_free
+        ));
         for line in paged_report(l) {
             log(&line);
         }
@@ -217,6 +221,17 @@ pub fn cmd(args: &mut Args) -> Result<String> {
             {
                 fails.push(format!("{what} {val} > budget {max}"));
             }
+        }
+        // PG-3: the code window filled silently until a package no longer
+        // fit (128/128 pages, 2026-11-28). A floor on the room for code.
+        if !is_bringup
+            && let Some(min) = budget(&b, "firmware", "code_room_min_bytes")
+            && u64::from(l.pages.code_room) < min
+        {
+            fails.push(format!(
+                "room for code {} B < code_room_min_bytes {min} (code window free {} B, [cold] code back {} B, rodata free {} B)",
+                l.pages.code_room, l.pages.code_free, l.pages.cold_back, l.pages.rodata_free
+            ));
         }
     }
     if fails.is_empty() {

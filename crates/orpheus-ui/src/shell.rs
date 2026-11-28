@@ -400,6 +400,10 @@ impl<T: ScreenSet<S>, S: System + ?Sized> Shell<T, S> {
         b
     }
 
+    // Not inlined (PG-3): the menu's builder and sheet (temporaries of
+    // hundreds of bytes) sat in `key`'s frame under every key's delivery
+    // to the screen, the UI task's deepest path at opt-level "z".
+    #[inline(never)]
     fn open_menu(&mut self, svc: &mut S, now: Instant) {
         let b = self.build_menu(svc, None, now);
         if b.is_empty() {
@@ -410,16 +414,15 @@ impl<T: ScreenSet<S>, S: System + ?Sized> Shell<T, S> {
         self.underlay_at = now;
     }
 
+    // Not inlined, as `open_menu` (PG-3).
+    #[inline(never)]
     fn sheet_key(&mut self, svc: &mut S, ev: &Event, now: Instant) {
         let Some(sheet) = self.sheet.as_mut() else { return };
         match sheet.handle(ev, ListCx { now, roll: self.roll }) {
             SheetResult::None => {}
             SheetResult::Close => self.close_modal(),
             SheetResult::Level(parent) => {
-                let b = self.build_menu(svc, parent, now);
-                if let Some(s) = self.sheet.as_mut() {
-                    s.rebuild(b, false, now);
-                }
+                self.rebuild_sheet(svc, parent, false, now);
                 self.modal_fresh = true;
             }
             SheetResult::Pick { id, value, close } => {
@@ -429,12 +432,20 @@ impl<T: ScreenSet<S>, S: System + ?Sized> Shell<T, S> {
                 }
                 self.deliver(svc, Event::Ui(UiEvent::Menu { id, value }), now);
                 if !close && self.sheet.is_some() {
-                    let b = self.build_menu(svc, parent, now);
-                    if let Some(s) = self.sheet.as_mut() {
-                        s.rebuild(b, true, now);
-                    }
+                    self.rebuild_sheet(svc, parent, true, now);
                 }
             }
+        }
+    }
+
+    /// The open sheet's items built again, in a frame of their own (PG-3):
+    /// the builder (hundreds of bytes) was in `sheet_key`'s frame under the
+    /// pick's delivery to the screen.
+    #[inline(never)]
+    fn rebuild_sheet(&mut self, svc: &mut S, parent: Option<u16>, keep: bool, now: Instant) {
+        let b = self.build_menu(svc, parent, now);
+        if let Some(s) = self.sheet.as_mut() {
+            s.rebuild(b, keep, now);
         }
     }
 
@@ -452,17 +463,26 @@ impl<T: ScreenSet<S>, S: System + ?Sized> Shell<T, S> {
     pub fn event(&mut self, svc: &mut S, ev: Event, now: Instant) -> Requests {
         self.now = now;
         // App-wide reactions first (low battery, USB host, card removed).
+        self.global_reactions(svc, &ev, now);
+        self.deliver(svc, ev, now);
+        Requests::default()
+    }
+
+    /// [`Shell::event`]'s app-wide reactions, in a frame of their own
+    /// (PG-3): inlined at opt-level "z", their temporaries (416 B) sat in
+    /// `event`'s frame under the screen's handler, the UI task's deepest
+    /// path (an Authenticator key: its vault read and ChaCha20).
+    #[inline(never)]
+    fn global_reactions(&mut self, svc: &mut S, ev: &Event, now: Instant) {
         let nav = {
             let mut cx = Cx { svc: &mut *svc, ui: &mut self.ui, now, roll: self.roll };
-            T::global(&mut cx, &ev)
+            T::global(&mut cx, ev)
         };
         if nav != Nav::Stay {
             self.close_modal();
             self.apply_nav(svc, nav, now);
             self.apply_requests(svc, now);
         }
-        self.deliver(svc, ev, now);
-        Requests::default()
     }
 
     /// Timers: overlay expiry, marquee, and `Event::Tick` for screens that

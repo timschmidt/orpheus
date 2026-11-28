@@ -73,6 +73,10 @@ SRAM3  32 KiB  0x300000   rodata page cache: 2 slots × 8 KiB        (0x300000�
                           as built: 0x307800 battery-logger state and shared
                           flags (`firmware::drain::Shared`, < 2 KiB; kept out
                           of SRAM0, whose statics come off the stack),
+                          then the step counter's, the radio's (`Radio`,
+                          504 B since FM-2; the UI's radio text moved to
+                          SRAM0) and the recorder's, chained: 2,028 of
+                          2,044 B used (2026-11-28),
                           0x307FFC card I/O counter (`yoton_bsp::card::IO_ADDR`)
 ```
 
@@ -689,6 +693,23 @@ now runs from the rodata window instead:
   by default" for the pages (both windows are nearly full).
   Resident +2.4 KB (the decoder and trampoline, 1.8 KB), `.bss` +176 B
   (`.uninit`: five slots and the fetch buffer).
+* **Room for code** (PG-3, 2026-11-28). Because the cold placement keeps
+  the code window full whenever there is cold code to bring back, "pages
+  free" says nothing; `xtask build` and `xtask size` print the **room for
+  code**: the code window's free bytes plus the `[cold]` code pagelink
+  brought back into it, capped by the rodata window's free bytes — what
+  new code that must stay in the code window can take before the build
+  fails (`PagesInfo::code_room`, `layout.json`). `size --check` fails below
+  `budgets.toml` `code_room_min_bytes` (16 KiB); the build warns below
+  32 KiB. Main before PG-3 had ≈ 0.3 KB (FM-2 did not link); after PG-3,
+  with FM-2, 93,854 B (code window free 8,210 B, `[cold]` code back
+  85,644 B, rodata window free 94,597 B).
+* **Related constants share a group** (PG-3): a constant of ≤ 1 KiB goes
+  into the group of a constant it refers to, or that refers to it, when
+  that has room (`pack_cold_sharing`, `RELATED_MAX`). First fit had put
+  `FontId::font`'s switch table (the faces' addresses) into another group
+  than the `Font`s, at the same offset: every glyph loaded both lines in
+  turn (MIDI under the Home marquee 3,710 line loads/s instead of 3,280).
 
 ### 4.1 Priority levels
 
@@ -1010,7 +1031,7 @@ Dependency rules: `orpheus-ui`, `orpheus-apps`, `orpheus-audio`, codecs, `orpheu
 
 ```toml
 [profile.release]
-opt-level = "s"        # codec and DSP crates override to 3 where the on-device benchmark justifies it
+opt-level = "z"        # PG-3; the hot crates "s" (below)
 lto = "fat"
 codegen-units = 1
 panic = "abort"
@@ -1018,9 +1039,43 @@ debug = 2              # symbols stay in the ELF for defmt, profiling and check-
 overflow-checks = false   # arithmetic in codecs is explicitly wrapping/saturating; tests run with checks on
 ```
 
-`rustflags`: `-C target-cpu=cortex-m4`, linker script arguments from
-`pagelink`. Stable Rust only for firmware; nightly is allowed for host-side
-fuzzing.
+`rustflags`: `-C target-cpu=cortex-m4`, `-C llvm-args=-inline-threshold=50
+-enable-machine-outliner=never`, linker script arguments from `pagelink`.
+Stable Rust only for firmware; nightly is allowed for host-side fuzzing.
+
+**As built (PG-3, 2026-11-28).** `"z"` for everything except the crates
+with deadlines or throughput targets, which keep `"s"` through
+`[profile.release.package.*]` (`fw/Cargo.toml`): the decoders, `orpheus-
+audio`/`-dsp`/`-synth`/`-midi`/`-tts`, `orpheus-steps`/`-input`/`-power`,
+`orpheus-fs`/`-sdcard`/`-usb`, `embassy-*`, `sha1`/`sha2` and the hardware
+crates. What makes it work under fat LTO:
+
+* generic code is compiled in the crate that instantiates it: the
+  firmware crate's `"z"` is what shrinks apps, UI, Books and the file
+  system's `Volume<Card>`; `"z"` for apps, UI and the like alone saved
+  4 KB (PG-1: 14.6 KB);
+* LTO inlines with the root's threshold for every caller (`"z"`: 5); the
+  `-inline-threshold=50` gives the `"s"` crates back theirs (their code is
+  byte-identical to the all-`"s"` build), while callers built `"z"` carry
+  `minsize`, which caps it at 5 again;
+* `"z"` turns on LLVM's machine outliner on ARM; it stays off: outlined
+  fragments shared by hot and cold code would scatter the clusters' lines,
+  hide frames from `xtask stack` and land in the resident closure;
+* `"z"` calls a function called three or more times in a block through
+  `BLX rN` (16-bit) and jumps through `ADR` + `MOV PC` tables: `xtask
+  stack` resolves a register loaded from the function's own literal pool
+  as a direct call and an `ADR`-based `MOV PC` as a jump table, and the
+  bounce audit knows that `TBB`/`TBH` read their own table.
+
+Measured: paged code 1,237,278 → 1,142,330 B with FM-2 included (the firmware
+crate −17 KB, apps −10, Books −14, UI −12, img −7, games −5, USB −6, fs
+−4); constants unchanged. Everything `"z"` (with its outliner) gave −215 KB, but changes
+the hot crates and grew the resident image by 12 KB (out of line
+`copy_from_slice` in `nor::program_page` pulled the panic path and
+`core::fmt` in). On the player (STATUS 2026-11-28 "PG-3"): MIDI, the card
+reader, idle Home and the soak as before or better, after three layout
+fixes the profiles found (a pointer table on its font's physical line,
+the card write's busy waits on `usb-msc`'s lines, out-of-line drops).
 
 ### 9.2 Third-party crates
 
