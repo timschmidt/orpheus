@@ -179,8 +179,8 @@ the first write; every install by `dev update` with nothing playing.
   batches leave no gaps (`late=0`, played = rendered). The FIFO loss
   above also hit the speech (≈ 16 frames/s). Over music (resampler and
   mixer into the music's blocks) nothing was cleared; not tapped; its
-  joins stay TTS-3b's open item. Journey `speech_tap` (`late=0 …
-  tapok=1`).
+  joins stay TTS-3b's open item. Journey `speech_tap` (`tapok=1`;
+  `late=` counts since the start, so it is not checked).
 
 **A mistake of mine, recovered by itself**: while testing USB traffic I
 read `0x00200000` with `dev mem` in a loop. That is the paged code window:

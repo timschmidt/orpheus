@@ -662,7 +662,7 @@ expect-screen:Home shot:home
 cmd: stop
 cmd: ui say The quick brown fox jumps over the lazy dog.
 dev: wait:5000
-cmd: ui speech ~ late=0 .*tapok=1
+cmd: ui speech ~ tapok=1
 """
 
 [[journey]]
