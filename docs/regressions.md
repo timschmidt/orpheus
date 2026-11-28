@@ -120,6 +120,8 @@ then passed with it).
 | AQ-0: clicks in playback — the main executor counted the RT executor's (the audio task's) time inside its WFE as idle, the governor never raised the clock, a FLAC underran ten times a second at Base while `dev stats` said 74 % idle | 11-28 | AQ-0 | `orpheus-power` `governor::tests::regress_rt_executor_counted_as_idle`; on the player `status` `underruns=0` for the demo card's FLACs | new |
 | AQ-0: FLAC underran ≈ 30 times in its first seconds at Base before the governor's once-a-second steps raised the clock | 11-28 | AQ-0 | `orpheus-power` `governor::tests::regress_flac_underran_at_base_before_the_governor_rose` | new |
 | TTS-3b: the default image did not link again ("need 33 groups of 16 KiB (20 + 13)") for one 1,112 B cold section while four constants' groups had 1.9–3.9 KB free (only the emptiest was shared) | 11-28 | TTS-3b | `xtask` `pagelink::tests::regress_cold_code_needed_a_group_with_room_in_several` | new |
+| FM-2: radio text cut at an old end mark — a station that does not flip A/B replaced a text with an end mark by a longer one without (padded to 64): the old mark stayed, the new text showed cut at the old length | 11-28 | FM-2 | `orpheus-fm` `rds::tests::regress_rt_end_mark_kept_after_text_grew` | new, R |
+| FM-2: radio text kept the 2A text's characters 32–63 after a 2B text with the same A/B flag | 11-28 | FM-2 | `orpheus-fm` `rds::tests::regress_rt_version_change_kept_the_old_tail` | new, R |
 
 ## Test-infrastructure fixes (no `regress_` test needed)
 

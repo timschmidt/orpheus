@@ -209,6 +209,13 @@ symbols = [
     "orpheus_apps::screens::system::*",
     "orpheus_apps::screens::edit::*",
     "orpheus_apps::screens::library::*",
+    # The radio's item on air (FM-2): the RadioText patterns with their
+    # slogans, and the RT+ names cut from a stable text: a few times a
+    # minute, from the radio task (no deadline).
+    "orpheus_fm::item::*",
+    "*<orpheus_fm::item::*",
+    "<orpheus_fm::rds::Rds>::resolve",
+    "<orpheus_fm::rds::Rds>::offer",
     # The rest of Books (05 §7.15): the shelf and the desk's jobs, the
     # layout, its screens, the firmware glue, and generic code instantiated
     # for Books' types only.

@@ -6,9 +6,12 @@
 //! `0x10`) and the FM bypass into the headphone amplifier
 //! (`atj2157_hal::dac::fm_*`, the vendor's steps marked VERBATIM there).
 //!
-//! * The radio and the UI's radio text live in SRAM3 at [`FM_ADDR`]
-//!   ([`FmRam`], 02 §1, after the step counter's state), not in SRAM0,
-//!   whose statics come off the stack. The radio is touched only from tasks of the main
+//! * The radio lives in SRAM3 at [`FM_ADDR`] ([`FmRam`], 02 §1, after the
+//!   step counter's state), not in SRAM0, whose statics come off the
+//!   stack; the UI's copy of its text ([`RadioText`], 155 B) moved to
+//!   SRAM0 `.bss` when the RDS decoder grew by RT+ and the item on air
+//!   (FM-2, 2026-11-28: SRAM3's shared window was full, 2,044 of 2,044 B).
+//!   The radio is touched only from tasks of the main
 //!   (thread-mode) executor, in synchronous closures ([`with`]): this task
 //!   polls it, the UI (`services::Fw`) reads its state, RDS text and scan
 //!   results and makes requests ([`request`]), and the developer channel
@@ -31,6 +34,7 @@
 //! Text for the developer channel comes from [`t!`] statics (pageable),
 //! not plain literals (resident `.rodata.str1.1`).
 
+use core::mem::MaybeUninit;
 use core::sync::atomic::{AtomicU8, Ordering};
 
 use atj2157_hal::dac;
@@ -40,6 +44,7 @@ use embassy_sync::blocking_mutex::raw::CriticalSectionRawMutex;
 use embassy_sync::signal::Signal;
 use embassy_time::{Instant, Timer};
 use orpheus_fm::chip::{ADDR, ADDR_RANDOM, Analog, Port};
+use orpheus_fm::item::Source;
 use orpheus_fm::radio::{Phase, Radio, Req};
 use orpheus_ui::text::StrBuf;
 use yoton_bsp::pins;
@@ -62,12 +67,16 @@ pub struct RadioText {
     pub title: StrBuf<32>,
 }
 
-/// The radio's RAM (520 bytes).
+/// The radio's RAM (`Radio`, with its RDS decoder; 504 bytes since FM-2,
+/// the 520 B block it shared with the UI's text before).
 #[repr(C)]
 pub struct FmRam {
     radio: Radio,
-    text: RadioText,
 }
+
+/// The UI's radio text, in `.bss` (no initial image: written by
+/// [`ui_text`], once).
+static mut TEXT: MaybeUninit<RadioText> = MaybeUninit::uninit();
 
 /// SRAM3 after the step counter's state (`sensor::SHARED_END`, which
 /// follows the battery logger's), below the card I/O counter
@@ -81,15 +90,15 @@ const _: () = assert!(crate::sensor::SHARED_END <= FM_ADDR);
 const _: () = assert!(crate::drain::SHARED_END <= crate::sensor::SHARED_ADDR);
 const _: () = assert!(FM_ADDR + core::mem::size_of::<FmRam>() <= yoton_bsp::card::IO_ADDR);
 const _: () = assert!(FM_ADDR % core::mem::align_of::<FmRam>() == 0);
+// The recorder's state follows in the same window (`rec::SHARED_ADDR`):
+// the radio's block may not outgrow the 520 B it had (FM-2).
+const _: () = assert!(core::mem::size_of::<FmRam>() <= 520);
 
 /// Once, from `audio::init_chain` (in `main`) before the tasks start (not
 /// inlined: `main` is resident).
 #[inline(never)]
 pub fn init() {
-    let ram = FmRam {
-        radio: Radio::new(),
-        text: RadioText { ps: StrBuf::new(), rt: StrBuf::new(), title: StrBuf::new() },
-    };
+    let ram = FmRam { radio: Radio::new() };
     // SAFETY: `FM_ADDR` is plain SRAM3 (enabled in crt0, inside the MPU's
     // RAM sub-region), aligned (asserted above), used by nothing else;
     // written once before any task runs.
@@ -99,11 +108,10 @@ pub fn init() {
 /// The radio text, for the UI (`services::Fw::new`, called once; the UI
 /// task is its only user).
 pub fn ui_text() -> &'static mut RadioText {
-    let p = FM_ADDR as *mut FmRam;
-    // SAFETY: initialised by `init`; called once (the UI task's `Fw`), so
-    // this is the only reference to the field, which `with` (the `radio`
-    // field only) never touches.
-    unsafe { &mut (*p).text }
+    let text = RadioText { ps: StrBuf::new(), rt: StrBuf::new(), title: StrBuf::new() };
+    // SAFETY: called once (the UI task's `Fw::new`), so this is the only
+    // reference to the static; nothing else names it.
+    unsafe { (*(&raw mut TEXT)).write(text) }
 }
 
 /// Wakes this task after a request.
@@ -414,7 +422,10 @@ fn printable(w: &mut Writer<'_>, s: &[u8]) {
 }
 
 /// `fm HEAD: phase=… khz=… rssi=… st=… mute=… vol=… pa=… chip=… ps="…"
-/// rt="…" groups=… bad=… ct_heard=… ct=… err=… regs 02h–07h, 0Ah–0Fh, antipop, pa_ctl`.
+/// rt="…" groups=… bad=… ct_heard=… ct=… err=…`, then `item rtp=… pty=…
+/// item=GEN src=rtplus|pattern|none running=… title="…" artist="…"
+/// album="…" stable=… slogans=…` (FM-2), regs 02h–07h, 0Ah–0Fh, antipop,
+/// pa_ctl.
 fn status_reply(head: &[u8]) {
     with(|r| {
         let i = r.info();
@@ -444,6 +455,26 @@ fn status_reply(head: &[u8]) {
             w.s(t!(b" ct_heard=")).u(u64::from(rds.clock_heard()));
             w.s(t!(b" ct=")).u(rds.clock().unwrap_or(0));
             w.s(t!(b" err=")).u(u64::from(i.errors));
+            // The item on air (FM-2): RT+ announced, the programme type,
+            // the item's generation, source and running bit, its names.
+            let it = rds.item();
+            w.s(t!(b"\nitem rtp=")).u(u64::from(rds.rtplus()));
+            w.s(t!(b" pty=")).u(u64::from(rds.pty()));
+            w.s(t!(b" item=")).u(u64::from(it.generation()));
+            w.s(t!(b" src=")).s(match it.source() {
+                Source::RtPlus => t!(b"rtplus"),
+                Source::Pattern => t!(b"pattern"),
+                Source::None => t!(b"none"),
+            });
+            w.s(t!(b" running=")).u(u64::from(it.running()));
+            w.s(t!(b" title=\""));
+            printable(w, it.title());
+            w.s(t!(b"\" artist=\""));
+            printable(w, it.performer());
+            w.s(t!(b"\" album=\""));
+            printable(w, it.album());
+            w.s(t!(b"\" stable=")).u(u64::from(rds.rt_stable()));
+            w.s(t!(b" slogans=")).u(u64::from(rds.patterns().slogans()));
             w.s(t!(b"\nregs 02-07:"));
             for v in regs {
                 w.s(t!(b" "));

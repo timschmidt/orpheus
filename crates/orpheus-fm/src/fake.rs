@@ -18,10 +18,16 @@ pub struct FakeStation {
     /// RDS service name and radio text (`""` = none).
     pub ps: &'static str,
     pub rt: &'static str,
+    /// Programme type code (block B of every group).
+    pub pty: u8,
 }
 
 const fn st(khz: u32, rssi: u8, stereo: bool, ps: &'static str, rt: &'static str) -> FakeStation {
-    FakeStation { khz, rssi, stereo, ps, rt }
+    FakeStation { khz, rssi, stereo, ps, rt, pty: 0 }
+}
+
+const fn typed(s: FakeStation, pty: u8) -> FakeStation {
+    FakeStation { pty, ..s }
 }
 
 /// The world: odd tenths (so the United States region reaches them), the
@@ -31,12 +37,12 @@ pub const STATIONS: [FakeStation; 10] = [
     st(68_300, 35, false, "", ""),
     st(77_100, 44, true, "J-WAVE", "Tokyo Hot 100"),
     st(88_300, 34, false, "", ""),
-    st(91_500, 45, true, "KLASSIK", "Mozart: Symphony No. 40 in G minor"),
-    st(94_700, 52, true, "ROCK FM", "Now: Queen - Don't Stop Me Now"),
+    typed(st(91_500, 45, true, "KLASSIK", "Mozart: Symphony No. 40 in G minor"), 14),
+    typed(st(94_700, 52, true, "ROCK FM", "Now: Queen - Don't Stop Me Now"), 11),
     st(96_000, 40, false, "", ""),
     st(99_900, 38, true, "RADIO 1", ""),
     st(101_900, 60, true, "PARADISE", "Radio Paradise - eclectic music"),
-    st(104_300, 33, true, "NEWS 24", "Traffic: A9 northbound closed"),
+    typed(st(104_300, 33, true, "NEWS 24", "Traffic: A9 northbound closed"), 1),
     st(106_700, 25, false, "", ""),
 ];
 
@@ -349,6 +355,7 @@ impl Port for FakeChip {
                         }
                         _ => self.group(&s),
                     };
+                    blocks[1] |= u16::from(s.pty & 0x1F) << 5;
                     self.rds_n += 1;
                     r0a |= 1 << 15;
                 }

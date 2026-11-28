@@ -73,6 +73,10 @@ SRAM3  32 KiB  0x300000   rodata page cache: 2 slots Ã— 8 KiB        (0x300000â€
                           as built: 0x307800 battery-logger state and shared
                           flags (`firmware::drain::Shared`, < 2 KiB; kept out
                           of SRAM0, whose statics come off the stack),
+                          then the step counter's, the radio's (`Radio`,
+                          504 B since FM-2; the UI's radio text moved to
+                          SRAM0) and the recorder's, chained: 2,028 of
+                          2,044 B used (2026-11-28),
                           0x307FFC card I/O counter (`yoton_bsp::card::IO_ADDR`)
 ```
 

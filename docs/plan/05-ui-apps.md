@@ -760,6 +760,54 @@ off, battery drain per hour of tape (M13 method).
   recording and extracting; card and CPU numbers recorded. User check:
   listen to the cuts.
 
+**As built (FM-2, 2026-11-28; the decoder parts, host-tested, in the
+firmware's `fm status`; the deck itself is UI-5e).** `orpheus_fm::rds::Rds`
+gives `item()` (`orpheus_fm::item::Item`), `rtplus()`, `pty()` and
+`rt_stable()`; `Radio::pty_name()` names the PTY by the Region setting
+(RBDS in the United States, RDS elsewhere; `orpheus_fm::pty`).
+
+* **The item**: title, artist, album, band (`performer()` = artist or else
+  band) as a stable copy of raw RDS bytes (64 B together; `to_utf8`
+  converts), `generation()` (wrapping u8, changes when a new item starts:
+  an RT+ toggle, a new pattern item, a new station or tune — at once, before
+  any names), `running()`, `source()` (`RtPlus`, `Pattern`, `None`). Names
+  fill in later under the same generation (≈ two passes of the text after
+  the toggle, typically 5–15 s on air; not measured) and may be merged (an
+  album tagged in a later text keeps title and artist). Changes report `changed::ITEM` (and bump
+  `Radio::info().rds_seq`); the PTY reports `changed::PTY`.
+* **Stable text**: a character counts when received twice alike since the
+  last restart (a changed character, a moved end mark, the A/B flag, the
+  2A/2B version, an RT+ toggle, a changed RT+ tag); names are cut only from
+  a text whose every character up to its end counts. RT+ tags count when
+  the same tag arrives twice (a candidate survives a restart: tags often
+  come before their text) and must cut whole words (a tag that cuts a word
+  belongs to another text). Right after a toggle, names equal to the
+  previous item's are not taken until the text has changed (a toggle sent
+  before the new text).
+* **Without RT+**: each stable text once through `item::parse` ("Artist -
+  Title", en/em dash, " -- ", "Title by Artist", lead-ins "Now playing:",
+  "NOW:", "On air:", "You're listening to", … stripped; "Next:", "Coming
+  up", "News:", "Traffic:", web and mail addresses, phone numbers and
+  times are not songs; " | " and " // " end the names) and
+  `item::Patterns` (eight texts per station, least recently seen
+  evicted): a known text seen again after two other song texts first
+  appeared since is a **slogan** and ignored; a known text never takes
+  over the item, except the item before a one-off interruption (a slogan
+  not yet learnt), which comes back with its own generation. A station's
+  first song can be interrupted once that way, or, when the slogan was on
+  air first (tuned in during it), named by the slogan until the next song
+  (the two alternate symmetrically until a second song shows which one
+  repeats); slogans are learnt by the third song. A song replayed within the table's horizon (eight song-like
+  texts) is taken for a slogan. Pattern items are always "running".
+  A 3A announcing RT+ ends a pattern item; patterns stop on that station.
+* **RAM**: `Rds` 112 → 256 B (`Item` 70, `Patterns` 42, tags 16,
+  confirmations 8); the radio's SRAM3 block stays within its 520 B
+  (`Radio` 504 B) because the UI's radio text (155 B) moved to SRAM0
+  `.bss` (`fw/firmware/src/fm.rs`; SRAM3's shared window was full).
+* **Not built here**: the fake tuner sends no RT+ yet (it has PTY codes);
+  UI-5e's scripted station adds it with `rds::group_3a` /
+  `group_rtplus`.
+
 ### 7.4 Bluetooth
 
 The fitted module is an audio transmitter (06 §4): this app sends audio out.

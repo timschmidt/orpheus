@@ -54,6 +54,7 @@ the result and date. "Blocking" entries hold up the package named.
 | 38 | VER-13 (Storage) | no | **Only with the card you said is safe to format** (2026-11-27), in the player. (a) Settings › Storage › Check card: wait for the dialog. (b) Settings › Storage › Clear caches › Clear. (c) Settings › Storage › Format card…: read the question, Cancel first (nothing happens), then again and **Format**. Then Settings › Storage › Card info; Files; connect to a computer (File transfer) and look at the card; copy a song on, eject, play it. Finally Settings › System › Diagnostics, and the Authenticator still opens with your PIN | (a) "No problems found" with folder and file counts after a while (music stops first). (b) "Done"; album art and big folders take a moment the first time after. (c) The question says all music and files are erased, Cancel is selected first; after Format: "Card formatted"; Card info shows FAT32 (cards up to 32 GB) or exFAT (larger); Files is empty; the computer shows an empty card named ORPHEUS; the copied song plays; your settings and the Authenticator's accounts are unchanged. Diagnostics shows uptime, processor MHz and the other figures. Report the card's size, how long Check and Format took, and any error | |
 | 39 | TTS-3b | no | Listen to the screen reader alone and over a song: see §39 below | Continuous speech alone; over music no break inside words | |
 | 40 | AQ-0 | no | Clicks A/B with the lead running commands: FLAC before/after, silence and 1 kHz tone, the vendor DAC bias, the clock held, the DSP off: see §40 below | No clicks in FLAC; report what remains per step | |
+| 41 | FM-2 | no | Which local stations name their songs: the radio on, earphones in, the lead tunes through your stations and reads `fm status` on each: see §41 below | For each station: RT+ yes/no, and whether the song and artist shown match what plays | |
 
 ## Template for workers
 
@@ -321,3 +322,21 @@ to you (say whether it was in).
 Report per step: clicks yes/no, how often, louder or quieter than with
 the stock firmware. The lead notes the `status` and `dev stats` lines
 (underruns, clock level and switches) at each step.
+
+## 41. Which stations name their songs (FM-2, 2026-11-28)
+
+The radio now reads the song and artist a station sends (RadioText Plus,
+or the station's radio text when it has no RT+), for the radio mixtapes
+(UI-5e). The Radio screen does not show it yet; the lead reads it with
+`cargo xtask dev cmd 'fm status'` (the line starting `item`).
+
+1. Earphones in (the cable is the antenna), Radio on, at a place with
+   good reception.
+2. The lead tunes to each station you listen to (`fm tune KHZ`), waits
+   about 30 s and reads `fm status`: `rtp=1` means the station sends RT+;
+   `src=rtplus` or `src=pattern` says where the names came from;
+   `title=` and `artist=` are the names; `pty=` the programme type.
+3. Say for each station whether what you hear matches the names, and
+   whether they change within about 15 s of a new song starting. A
+   station's slogan taken for a song (`src=pattern`) is worth noting too.
+
