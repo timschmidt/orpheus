@@ -189,7 +189,44 @@ the next starts, so the boot counter ran out and stage 2 started slot A
 (the previous diagnostic image, healthy). Nothing else changed; I
 reinstalled and used `dev shot` for USB traffic. Noted in 01 §9.
 
-AQ0B_NUMBERS_PLACEHOLDER
+**Final image** `5c8dac2a` in slot A (`DAC_FIFOCTL` reads `0x93`): `dac
+rate` 44,099 Hz during the MP3 *01 Aria (complete)*, also with key-driven
+UI traffic (44,099.0) and USB screenshot reads (44,099.9); journeys
+`dac_pace` (`hz=44100`) and `speech_tap` (`tapok=1`). Kept for the
+checks: `tone SECS`, `dac rate`, `ui say TEXT` (developer channel) and
+the tap, which counts only after a `ui say` (≈ 100 cycles a sample per
+CRC). Room: code 128/128 with **1,218 B free** (was 1,322; `dac_rate` and
+`speech::say` cold), rodata 63/64, resident 61,180 B (budget 61,440),
+static stack margin 4,268 B (unchanged).
+
+**Gate**: host `cargo fmt --all --check`, `cargo clippy --workspace
+--all-targets -- -D warnings`, `cargo test --workspace` **2,332 passed,
+0 failed, 14 ignored**, `settings-matrix --check` (184 settings, 0
+errors); fw fmt, `cargo clippy --workspace --release -- -D warnings`
+(also `-p firmware --no-default-features`), `cargo xtask build`,
+`check-resident` (ok, 64 sections from 21 roots), `size --check`, `stack
+--check` (margin 4,268 B), `cargo xtask test pagelink` passed. **On the
+player**: `dev suite` 30 journeys: on `fb5881d0` 29 passed (`speech_tap`
+failed only on its first regex: `late=` counts since the start, 5 from
+`screen_reader` over music; `tapok=1`); on `5c8dac2a` 29 passed,
+`nowplaying` failed its first `status ~ ^playing` 1.5 s after `playdir`
+(the previous run's `storage_clear` had emptied the folder indexes, so the
+fixtures' folder was indexed again first) and passed rerun with `music`
+and `files` (3/3; idle Home 183 line loads/s); `/MIDI` (Bach prelude, 288
+MHz) **0 underruns** in 92 s; `dev soak music --minutes 15` **PASS**
+(18.3 min): line loads/s mean 2,004 / max 4,363 (previous 2,088 / 3,834),
+evictions/s max 3,922, underruns 0, DAC headroom min 724 frames, card
+errors 0, stack free min 5,256 B, CPU idle mean 50 % (previous 46 %), DAC vs host
+clock −445 ppm over 268 s. Card throughput untouched (no card or USB
+path changed). Settings at the end `701=1 d50=10470 e80=20992`, test
+session off; the reader, which was on (`d61=2897`, the owner's listening
+session), turned off with its chord as the brief asked.
+
+**For the owner / lead**: user checks 40 (ticks; also loudness and
+left/right, since the FIFO setting changes how samples enter the DAC)
+and 39 (speech alone and over music). Open: the joins over music
+(TTS-3b); why the mismatched width overflows (not needed for the fix);
+the vendor's `DAC_BIAS` A/B (U-AUD-17) if any hiss remains.
 
 ### 2026-11-28 — TTS-3b / AQ-0: continuous speech; the clicks were underruns the governor caused (worker, player)
 

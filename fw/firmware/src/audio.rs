@@ -913,7 +913,7 @@ static PLAYED: AtomicU32 = AtomicU32::new(0);
 static HEAD_MIN: core::sync::atomic::AtomicI32 = core::sync::atomic::AtomicI32::new(i32::MAX);
 
 /// Frames the DAC's DMA has fetched since it started (halves · `HALF` +
-/// its place; AQ-0b `dac probe`, `dac rate`).
+/// its place; AQ-0b `dac rate`).
 #[must_use]
 pub fn dma_frames() -> u32 {
     let r = PcmOut::reading();
@@ -3316,7 +3316,8 @@ async fn alert_tone(out: &mut PcmOut) {
 /// AQ-0b `tone SECS`: [`SINE`] (1,378 Hz at 44.1 kHz, −12 dBFS, exactly
 /// periodic) from RAM through the normal [`PcmOut`] path for `SECS`
 /// seconds (at most 120), no card I/O: the DAC's pace and FIFO with the
-/// card task doing nothing else (`dac probe`, `dac rate`). `stop` ends it.
+/// card task doing nothing else (`dac rate`, journey `dac_pace`). `stop`
+/// ends it.
 #[inline(never)]
 async fn ram_tone(secs: u32) {
     let mut out = PcmOut::new();
