@@ -188,6 +188,10 @@ callers = [
     # too (SYN-3).
     "firmware::audio::serve_one::{closure#0}",
     "<yoton_bsp::settings::NorRegion as orpheus_settings::Nor>::program::{closure#0}",
+    # PG-3 (opt-level "z"): signals no longer inlined into their callers —
+    # the card reader's yield and the developer channel's test commands.
+    "firmware::usbdev::msc_yield::{closure#0}",
+    "<firmware::usbdev::Fw as orpheus_usb::devchan::Target>::test_command",
 ]
 targets = ["embassy_executor::raw::waker::*"]
 
@@ -229,7 +233,12 @@ targets = ["firmware::pictures::ui_cancelled"]
 
 # The library build's external sort comparators (`Js::cmp`).
 [[indirect]]
-callers = ["<orpheus_index::extsort::ExtSort>::pick::*", "orpheus_index::build::heapsort_by::*"]
+callers = [
+    "<orpheus_index::extsort::ExtSort>::pick::*",
+    "orpheus_index::build::heapsort_by::*",
+    # PG-3: the sort's closure, out of line at opt-level "z".
+    "<orpheus_index::extsort::ExtSort>::sort_collected::*",
+]
 targets = ["orpheus_library::build::pre::*", "orpheus_library::build::str_cmp"]
 
 # Books (firmware feature `books`, off in the shipping image: `optional`):
@@ -253,6 +262,21 @@ targets = ["<* as orpheus_ui::widgets::list::ListSource>::*"]
 callers = ["<orpheus_ui::a11y::Desc>::*"]
 targets = ["<* as orpheus_ui::widgets::list::ListSource>::*"]
 optional = true
+
+# The info rows' `add(label, &dyn Fn(&mut StrBuf))` (Storage, battery and
+# device info, Now Playing's details, file properties): out of line at
+# opt-level "z" (PG-3), it calls the row's closure, each a few `StrBuf`
+# pushes (deepest measured 280 B: `NowPlayingScreen::details`'s
+# `{closure#6}`; `xtask stack --root '*details::<*>::{closure#*}'`).
+# Targets would include the helper itself (`{closure#0}`), a cycle.
+[[indirect]]
+callers = [
+    "<orpheus_apps::screens::lists::ListScreen>::info_rows::<*>::{closure#0}",
+    "<orpheus_apps::screens::player::NowPlayingScreen>::details::<*>::{closure#0}",
+    "orpheus_apps::screens::lists::properties_rows::<*>::{closure#0}",
+]
+bound = 384
+why = "a row's value closure: StrBuf pushes (280 B measured, PG-3)"
 
 # `dyn GlyphSource`: the firmware never attaches a fallback font (no
 # implementation is linked), so the calls cannot happen.

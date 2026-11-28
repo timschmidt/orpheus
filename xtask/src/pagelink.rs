@@ -168,6 +168,20 @@ pub struct PagesInfo {
     pub cold_loads: u32,
     #[serde(default)]
     pub cold_unbounceable: u32,
+    /// Room (PG-3): the code window's free bytes; the `[cold]` code that
+    /// pagelink brought back into the code window (it leaves again when the
+    /// window needs the room); the rodata window's free bytes (its groups'
+    /// unused ends: where that code would go); and what new code that
+    /// must stay in the code window can take before the build fails:
+    /// `code_free + min(cold_back, rodata_free)`.
+    #[serde(default)]
+    pub code_free: u32,
+    #[serde(default)]
+    pub cold_back: u32,
+    #[serde(default)]
+    pub rodata_free: u32,
+    #[serde(default)]
+    pub code_room: u32,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -635,6 +649,11 @@ fn align_up(v: u32, a: u32) -> u32 {
 /// it stays empty — unless the rodata window cannot hold the rest, then
 /// the code window fills up ([`place_cold`]).
 pub const CODE_RESERVE_PAGES: u32 = 1;
+
+/// `xtask build` warns when the room for code (`PagesInfo::code_room`) is
+/// below this (PG-3); `size --check` fails below `budgets.toml`
+/// `[firmware] code_room_min_bytes`.
+pub const ROOM_WARN_BYTES: u32 = 32 * 1024;
 
 /// Pack with only as much cold code in the rodata window as the code window
 /// needs: all of `cold` first (the code window must fit then), then the
@@ -1477,6 +1496,11 @@ pub fn run(o: &Options) -> Result<Layout> {
         .filter(|&&(n, _)| g1.kinds[n] == Kind::Code)
         .map(|&(n, _)| g1.nodes[n].size)
         .sum();
+    let code_free = (MAX_CODE_PAGES * PAGE_SIZE).saturating_sub(plan.code_size);
+    let cold_back: u32 = cold_all.difference(&cold).map(|&n| g1.nodes[n].size).sum();
+    let rodata_used: u32 = plan.all_groups().map(|(_, u)| *u).sum();
+    let rodata_free = (MAX_RO_GROUPS * RO_GROUP_SIZE).saturating_sub(rodata_used);
+    let code_room = code_free + cold_back.min(rodata_free);
     let layout = Layout {
         format: 1,
         bin: o.bin.clone(),
@@ -1516,6 +1540,10 @@ pub fn run(o: &Options) -> Result<Layout> {
             cold_conflicts: plan.cold_conflicts,
             cold_loads,
             cold_unbounceable: unbounceable.len() as u32,
+            code_free,
+            cold_back,
+            rodata_free,
+            code_room,
         },
         groups,
         clusters: plan.clusters.clone(),
@@ -1559,6 +1587,16 @@ pub fn print_summary(l: &Layout) {
         window.saturating_sub(used),
         l.pages.code_filler
     ));
+    log(&format!(
+        "  room for code: {} B (code window free {} B, [cold] code back in it {} B, rodata window free {} B)",
+        l.pages.code_room, l.pages.code_free, l.pages.cold_back, l.pages.rodata_free
+    ));
+    if l.pages.code_room < ROOM_WARN_BYTES {
+        log(&format!(
+            "  warning: room for code {} B is below {ROOM_WARN_BYTES} B (`size --check` fails below budgets.toml code_room_min_bytes)",
+            l.pages.code_room
+        ));
+    }
     if l.pages.cold > 0 {
         log(&format!(
             "  cold code in the rodata window: {} pages ({} B, {} sections share a line with a constant they use; {} of {} loads cannot be bounced)",

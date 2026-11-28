@@ -47,9 +47,15 @@ impl Default for Rows {
     // constructor `AppScreen::create` and the firmware's `new_ui` held
     // 1,256 B more stack (the UI task's deepest path; margin 3,048 B, under
     // the 4,096 B budget); out of line the path is as it was with 13.
+    //
+    // A copy of a constant (PG-3): built as a value, opt-level "z" made
+    // the array a 640 B temporary in this frame (the UI task's deepest
+    // path, under `new_shell`), copied out afterwards; a constant is
+    // copied straight into the caller's place.
     #[inline(never)]
     fn default() -> Self {
-        Rows { rows: [RowData::EMPTY; MAX_ROWS], n: 0 }
+        const EMPTY: Rows = Rows { rows: [RowData::EMPTY; MAX_ROWS], n: 0 };
+        EMPTY
     }
 }
 

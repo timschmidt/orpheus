@@ -101,6 +101,16 @@ slot_bytes_full = 2093056       # 2044 KiB
 # in the deny region), and its last pages may hold cold code (02 §3.6).
 code_pages = 128
 rodata_pages = 64
+# Room for code (PG-3, 2026-11-28; `cargo xtask build` prints it, `size
+# --check` fails below this): the code window's free bytes plus the
+# `[cold]` code pagelink brought back into it (capped by the rodata
+# window's free bytes), i.e. what new code that must stay in the code
+# window can take. Main `17e1d610` had 250 B + ≈ 0 (128/128 pages, rodata
+# 63/64) and FM-2 did not fit. PG-3 measured 93,510 B (code free 8,194,
+# [cold] back 85,316, rodata free 99,228); with FM-2 merged: see STATUS.
+# `xtask build` warns below 32 KiB; a package that needs this lowered
+# says what it cut or why not in the same commit.
+code_room_min_bytes = 16384
 # Panic sites in the resident image (core::panicking callers). Growth needs
 # a STATUS.md entry.
 resident_panic_sites = 0
