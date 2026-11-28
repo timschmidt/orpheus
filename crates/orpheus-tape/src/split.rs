@@ -275,9 +275,16 @@ pub struct Splitter {
     khz: u32,
     ps: Text<16>,
     pty: u8,
+    /// Changes of the station's name since it was tuned: a station whose
+    /// name scrolls through words (dynamic PS: "DURAN AN", "ELECTRIC", …)
+    /// has none to name a tape after.
+    ps_changes: u8,
     /// Pieces lost because the queue was full (the deck could not keep up).
     pub overflow: u32,
 }
+
+/// Name changes after which a station's name is taken as scrolling text.
+const PS_DYNAMIC: u8 = 2;
 
 impl Splitter {
     #[must_use]
@@ -295,6 +302,7 @@ impl Splitter {
             khz,
             ps: Text::new(),
             pty: 0,
+            ps_changes: 0,
             overflow: 0,
         };
         s.cur = Some(s.placeholder());
@@ -341,7 +349,14 @@ impl Splitter {
 
     /// The station's name and programme type (they arrive after a tune).
     pub fn station_info(&mut self, ps: &str, pty: u8) {
-        self.ps = Text::of(ps);
+        let new = Text::of(ps.trim());
+        if new != self.ps && !self.ps.is_empty() && !new.is_empty() {
+            self.ps_changes = self.ps_changes.saturating_add(1);
+        }
+        // A scrolling name: the tape is named after the frequency (UI-5e
+        // on the player, 2026-11-28: "Tape ansits (FM 92.90)", a fragment
+        // of the station's scrolling text).
+        self.ps = if self.ps_changes >= PS_DYNAMIC { Text::new() } else { new };
         self.pty = pty;
         if let Some(c) = self.cur.as_mut() {
             c.ps = self.ps;
@@ -631,6 +646,7 @@ impl Splitter {
         let w = self.w;
         self.khz = khz;
         self.ps = Text::new();
+        self.ps_changes = 0;
         self.pty = 0;
         if let Some(c) = self.cur.take() {
             self.push(Closed { open: c, end: w, fade_out: false, missed_end: true, paused: self.paused });

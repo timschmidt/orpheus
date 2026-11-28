@@ -295,3 +295,37 @@ fn station_change_and_pause() {
     let mut partial = Deck::new(orpheus_tape::Config { partial: true, ..cfg(R) }, None);
     assert_eq!(partial.plan(get("Cut"), false), Plan::Check);
 }
+
+/// UI-5e on the player (2026-11-28, 92.9 MHz): tapes named "Tape ansits
+/// (FM 92.90)" and "Tape seenna (FM 92.90)" — the station's name (PS)
+/// scrolls through words ("DURAN AN", "ELECTRIC", …) and the folder took
+/// whichever fragment was on air when the first song ended. A name that
+/// keeps changing is not a name: the pieces carry none (the folder and the
+/// comment use the frequency), while a steady name stays.
+#[test]
+fn regress_tape_scrolling_station_name_does_not_name_the_tape() {
+    let mut steady = Prog::new(R);
+    steady.ev(0, Ev::Ps("RADIO 1".into()));
+    steady.talk(3_000);
+    steady.song("Kept", "A", 80_000, 2_000, 800, 1);
+    steady.rtplus(steady.frames(), false, "", "", 0);
+    steady.talk(10_000);
+    let pieces = steady.run(cfg(R), 15);
+    let kept = pieces.iter().find(|x| x.title.as_str() == "Kept").unwrap();
+    assert_eq!(kept.ps.as_str(), "RADIO 1");
+
+    let mut scrolling = Prog::new(R);
+    scrolling.talk(3_000);
+    let s = scrolling.frames();
+    scrolling.song("Kept", "A", 80_000, 2_000, 800, 1);
+    for (i, w) in ["DURAN AN", "ELECTRIC", "LIGHT OR", "ansits", "seenna"].iter().enumerate() {
+        scrolling.ev(s + scrolling.ms_frames(4_000 * i as u64), Ev::Ps((*w).into()));
+    }
+    scrolling.rtplus(scrolling.frames(), false, "", "", 0);
+    scrolling.talk(10_000);
+    let pieces = scrolling.run(cfg(R), 15);
+    let kept = pieces.iter().find(|x| x.title.as_str() == "Kept").unwrap();
+    assert_eq!(kept.ps.as_str(), "", "a scrolling name names nothing");
+    let deck = Deck::new(cfg(R), None);
+    assert_eq!(deck.folder_name(kept.ps.as_str(), kept.khz).as_str(), "Tape FM 101.90");
+}
