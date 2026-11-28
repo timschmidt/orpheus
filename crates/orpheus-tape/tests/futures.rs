@@ -52,7 +52,7 @@ fn regress_tape_step_futures_fit_the_arena_slot() {
     let mut read = vec![0u8; READ_BYTES];
     let mut out = vec![0u8; MAX_BLOCK_BYTES];
     // One future at a time (each borrows the card side).
-    let ring = size_of_val(&card.ring_step(&mut vol, &live, &stage));
+    let ring = size_of_val(&card.ring_step(&mut vol, &live, &stage, &mut read));
     let extract = size_of_val(&card.extract_step(&mut vol, &live, &mut read, &mut out));
     let finish = size_of_val(&card.finish_step(&mut vol, &mut out, &mut read));
     let abort = size_of_val(&card.abort_step(&mut vol));

@@ -657,6 +657,12 @@ impl<B: AsRef<[i16]> + AsMut<[i16]>> Card<B> {
         enc_buf: B,
     ) -> Result<u64, (End, B)> {
         make_dirs(vol, RING_DIR).await;
+        // The tapes' folder now, before the capture: a new folder takes
+        // over a second on the player's card (its cluster zeroed one
+        // sector per write), a hole in the radio once the tape runs.
+        vol.set_write_prefix(Some(SONG_PREFIX));
+        make_dirs(vol, RADIO_DIR).await;
+        vol.set_write_prefix(Some(HOME_PREFIX));
         let Ok(ring) = vol.open(RING_PATH, OpenMode::Create).await else {
             return Err((End::CardError, enc_buf));
         };
@@ -756,7 +762,7 @@ impl<B: AsRef<[i16]> + AsMut<[i16]>> Card<B> {
     ) -> Activity {
         match self.work(live) {
             Work::Ring => {
-                own!(self.ring_step(vol, live, stage));
+                own!(self.ring_step(vol, live, stage, read));
                 Activity::Ring
             }
             Work::Extract => {
@@ -789,24 +795,47 @@ impl<B: AsRef<[i16]> + AsMut<[i16]>> Card<B> {
     }
 
     /// The stage's next chunk to the ring, if one is due; whether one was.
+    ///
+    /// A hole in the ring's first pass (the stage overflowed before the
+    /// file reached that far) is first filled up to the chunk with zeros
+    /// from `zeros` (any scratch buffer; it is cleared), a piece of at most
+    /// `zeros.len()` per step: writing past the file's end would have the
+    /// file system zero-fill the whole gap one sector per write, which on
+    /// the player's card (≈ 20 ms a single-sector write) took longer than
+    /// the hole and made a longer one — UI-5e's first WAV tape lost 140 s
+    /// of radio in holes, one ring step 59 s (2026-11-28).
     pub async fn ring_step<L: BorrowMut<Live>, D: BlockDevice, S: Stage>(
         &mut self,
         vol: &mut Volume<'_, D>,
         live: &RefCell<L>,
         stage: &S,
+        zeros: &mut [u8],
     ) -> bool {
         let w = lv(live).next_write();
         if let Some(w) = w {
-            self.ring.set_position(w.file_at);
-            let ok = vol.write(&mut self.ring, stage.bytes(w.at, w.len)).await.is_ok();
-            let end = w.file_at + w.len as u64;
-            if ok && end > self.ring_len {
-                self.spend(end - self.ring_len);
-                self.ring_len = end;
+            let filling = w.file_at > self.ring_len && !zeros.is_empty();
+            let (at, ok) = if filling {
+                let n = (w.file_at - self.ring_len).min(zeros.len() as u64) as usize;
+                zeros[..n].fill(0);
+                self.ring.set_position(self.ring_len);
+                (self.ring_len + n as u64, vol.write(&mut self.ring, &zeros[..n]).await.is_ok())
+            } else {
+                self.ring.set_position(w.file_at);
+                let ok = vol.write(&mut self.ring, stage.bytes(w.at, w.len)).await.is_ok();
+                (w.file_at + w.len as u64, ok)
+            };
+            if ok && at > self.ring_len {
+                self.spend(at - self.ring_len);
+                self.ring_len = at;
             }
             let failed = {
                 let mut l = lv(live);
-                l.written(ok);
+                if filling && ok {
+                    // The chunk itself is written once the file reaches it.
+                    l.put_back();
+                } else {
+                    l.written(ok);
+                }
                 l.failed()
             };
             if failed && self.end.is_none() {

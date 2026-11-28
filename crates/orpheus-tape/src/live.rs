@@ -326,6 +326,12 @@ impl Live {
         self.write_frame += w.len as u64 / u64::from(self.cfg.frame_bytes());
     }
 
+    /// The write handed out by [`Live::next_write`] was not made (the card
+    /// side wrote something else first): it is handed out again.
+    pub fn put_back(&mut self) {
+        self.in_flight = None;
+    }
+
     /// Writing the ring failed three times running.
     #[must_use]
     pub fn failed(&self) -> bool {

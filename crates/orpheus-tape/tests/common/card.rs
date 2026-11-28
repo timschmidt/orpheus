@@ -147,7 +147,7 @@ pub fn record(vol: &mut Vol<'_>, prog: &Prog, cfg: Config, cat: &mut Lib, run: R
         }
         for _ in 0..64 {
             let a = if within(run.slow) {
-                if block_on(card.ring_step(vol, &live, &VecStage(stage))) {
+                if block_on(card.ring_step(vol, &live, &VecStage(stage), &mut read)) {
                     Activity::Ring
                 } else {
                     Activity::Idle

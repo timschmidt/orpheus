@@ -707,7 +707,7 @@ async fn card_loop(
         let t0 = embassy_time::Instant::now();
         match work {
             Work::Ring => {
-                in_slot(leaf, || card.ring_step(vol, live, stage)).await;
+                in_slot(leaf, || card.ring_step(vol, live, stage, read)).await;
             }
             Work::Extract => in_slot(leaf, || card.extract_step(vol, live, read, out)).await,
             Work::Finish => in_slot(leaf, || card.finish_step(vol, out, read)).await,
