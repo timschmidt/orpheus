@@ -232,6 +232,27 @@ pub fn fifo_status() -> u32 {
     FIFOSTA.read()
 }
 
+/// `DAC_FIFOCTL` bit 7 (`DACFIFO01_DMAWIDTH`: 1 = 16-bit DMA writes,
+/// matching the channel's `TWS`) on or off (AQ-0b A/B, U-AUD-7).
+pub fn set_dma_width16(on: bool) {
+    if on {
+        FIFOCTL.set_bits(0x80);
+    } else {
+        FIFOCTL.clear_bits(0x80);
+    }
+}
+
+/// `DAC_FIFOCTL` (developer status).
+#[must_use]
+pub fn fifo_ctl() -> u32 {
+    FIFOCTL.read()
+}
+
+/// Clear `DAC_FIFOSTA`'s error bit (8) and FIFO0 IRQ pending bit (7).
+pub fn fifo_clear_flags() {
+    FIFOSTA.write(0x180);
+}
+
 /// `DAC_FIFO0_CNT` (`+0x20`, [DS] §8.1.4.9): `[15:0]` samples (pairs) out
 /// of FIFO0 since its enable; enabled by the first call.
 #[must_use]

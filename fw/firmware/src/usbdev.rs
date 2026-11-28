@@ -321,6 +321,14 @@ impl Target for Fw {
             dac_probe(ms.iter().filter(|d| d.is_ascii_digit()).fold(0, |n, d| n * 10 + u32::from(d - b'0')));
             return true;
         }
+        if data == b"dac width 16" || data == b"dac width 32" {
+            atj2157_hal::dac::set_dma_width16(data.ends_with(b"16"));
+            return true;
+        }
+        if data == b"dac single on" || data == b"dac single off" {
+            crate::audio::DAC_SINGLE.store(data.ends_with(b"on"), Ordering::Relaxed);
+            return true;
+        }
         if data == b"dac rate" {
             dac_rate();
             return true;
@@ -487,6 +495,8 @@ fn dac_probe(ms: u32) {
     let t0 = time::now_us_raw();
     let mut last = t0;
     let mut n = 0u32;
+    let (mut full, mut er) = (0u32, 0u32);
+    dac::fifo_clear_flags();
     loop {
         let t = time::now_us_raw();
         if t.wrapping_sub(t0) >= ms * 1000 {
@@ -496,7 +506,13 @@ fn dac_probe(ms: u32) {
         gap = gap.max(d);
         gaps += u32::from(d > 100);
         last = t;
-        let free = (dac::fifo_status() & 0x1F).min(16);
+        let st = dac::fifo_status();
+        full += (st >> 6) & 1;
+        if st & 0x100 != 0 {
+            er += 1;
+            dac::fifo_clear_flags();
+        }
+        let free = (st & 0x1F).min(16);
         if let Some(h) = hist.get_mut(free as usize) {
             *h += 1;
         }
@@ -529,6 +545,7 @@ fn dac_probe(ms: u32) {
             }
             w.u(u64::from(*h));
         }
+        w.s(b" full=").u(u64::from(full)).s(b" er=").u(u64::from(er)).s(b" ctl=").h(dac::fifo_ctl());
         w.s(b" low=").u(u64::from(low)).s(b" lowest=").u(u64::from(lowest));
         w.s(b"us gap=").u(u64::from(gap)).s(b"us gaps=").u(u64::from(gaps)).s(b" ev=");
         for (t, b, f) in ev.iter().take(nev) {

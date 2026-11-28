@@ -109,6 +109,9 @@ fn put(out: &mut PcmOut, f: u32) -> bool {
 /// writer more than a half ahead was the half being played), once per
 /// frame.
 fn clear_ahead(rt: &mut Rt) {
+    if rt.out.running {
+        tap_played();
+    }
     let r = PcmOut::reading();
     let (mut c, to) = if OLD_CLEAR.load(Ordering::Relaxed) {
         // AQ-0b diagnostic: the span before the fix, and the frames of it
@@ -139,15 +142,12 @@ fn clear_ahead(rt: &mut Rt) {
 
 // ------------------------------------------------------- AQ-0b: the tap
 
-/// The frames the DMA finished since the last look (whole halves; at the
-/// end also the current one up to its place), read back from the ring:
-/// what it played.
-fn tap_played(end: bool) {
+/// The frames the DMA fetched since the last look, up to its place, read
+/// back from the ring before anything writes their slots again (the
+/// writer, [`clear_ahead`]): what it played.
+fn tap_played() {
     let r = PcmOut::reading();
-    let mut upto = r.played.wrapping_mul(HALF as u32);
-    if end {
-        upto = upto.wrapping_add(r.at);
-    }
+    let upto = r.played.wrapping_mul(HALF as u32).wrapping_add(r.at);
     let post = TAP[T_POST_N].load(Ordering::Relaxed);
     let mut f = TAP[T_PLAYED_N].load(Ordering::Relaxed);
     while upto.wrapping_sub(f) as i32 > 0 && post.wrapping_sub(f) as i32 > 0 {
@@ -234,7 +234,7 @@ pub(super) fn alone() -> bool {
         rt.src.drop_stopped();
     }
     if rt.out.running {
-        tap_played(false);
+        tap_played();
     }
     let g = crate::speech::gains();
     loop {
@@ -295,7 +295,7 @@ pub(super) fn end_alone() {
     }
     let rt = rt();
     if rt.out.running {
-        tap_played(true);
+        tap_played();
         // SAFETY: channel 5 is this module's parent's; the alone output
         // owns it while `ALONE` was set.
         unsafe { DmaCh::steal(DAC_CH) }.abort();
