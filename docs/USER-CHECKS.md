@@ -321,3 +321,20 @@ to you (say whether it was in).
 Report per step: clicks yes/no, how often, louder or quieter than with
 the stock firmware. The lead notes the `status` and `dev stats` lines
 (underruns, clock level and switches) at each step.
+
+**Result 2026-11-28 (owner, headphones; lead sent the commands):**
+1. FLAC *05 Variatio 4*: "clicking still present. 1/10th of a secondish"
+   (`status` underruns=0, clicks=0, cpu 96 MHz).
+2. Silence: "No clicking. Very slightly detectable just on the edge of
+   perception 'on' vs. 'off' state" (no hiss problem). Tone 1 kHz:
+   "Ticking is present at the same rate as before" (underruns=0).
+3. Vendor DAC bias: not run (no hiss to compare).
+4. Clock held at 144 MHz (`gov off`, `clock 144`), tone: "Still present".
+5. `dsp off`, tone: "Still present".
+
+So the ticks are digital, ≈ 10 per second, independent of the DSP chain,
+the decoder (its output CRC is bit-exact to the PCM ring) and clock
+changes, and absent in digital silence: the suspect is the PCM ring →
+DMA → DAC hand-over (the ring wraps ≈ 14 times a second at 44.1 kHz
+stereo 16-bit: a dropped, repeated or zeroed sample block at the wrap or
+at each half's reload would tick at about this rate). Follow-up: AQ-0b.
