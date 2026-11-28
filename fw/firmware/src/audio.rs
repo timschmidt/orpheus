@@ -3837,6 +3837,11 @@ enum Idle {
     /// (`care::run` in `release`; one arm, so the task's poll function,
     /// in the `play-pcm` cluster, does not grow).
     Release { find_dirs: bool, care: Option<StorageRequest> },
+    /// The radio's tape (UI-5e), its future polled from the task's poll
+    /// function and not through the idle loop's (7 KB, which every one of
+    /// the tape's wake-ups loaded again: 2026-11-28, the fault profile's
+    /// first section).
+    Tape(orpheus_tape::Config, u32),
 }
 
 /// The card task (AU-PERF): start-up, then the idle loop and the player in
@@ -3868,6 +3873,7 @@ pub async fn audio() {
         let Some(v) = vol.as_mut() else { return };
         match Apart(idle(v, &mut ring, arena, srv)).await {
             Idle::Play(p) => Apart(player_request(v, &mut ring, arena, srv, p)).await,
+            Idle::Tape(cfg, khz) => Apart(crate::tape::run_in_arena(v, arena, srv, cfg, khz)).await,
             Idle::Release { find_dirs, care } => {
                 // The volume leaves its slot for `release` and comes back
                 // to it (`None` there: the remount failed).
@@ -4098,9 +4104,8 @@ async fn idle(vol: &mut Volume<'static, Card>, ring: &mut Ring, arena: &mut [u8]
             }
             Either3::Third(Either::Second(crate::rec::Cmd::Tape(cfg, khz))) => {
                 // The radio's tape (UI-5e): the arena is the tape's until
-                // it is over.
-                crate::tape::run_in_arena(vol, arena, srv, cfg, khz).await;
-                continue;
+                // it is over (run by the task's loop: `Idle::Tape`).
+                return Idle::Tape(cfg, khz);
             }
             Either3::Third(Either::Second(c)) => {
                 // Recording (AU-13): the arena is the recorder's until it

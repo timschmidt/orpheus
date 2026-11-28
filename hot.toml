@@ -926,3 +926,37 @@ symbols = [
     "firmware::audio::speech::hush",
     "firmware::audio::speech::end_alone",
 ]
+
+# The radio's tape (UI-5e, 2026-11-28): what runs at every DMA half and
+# every card step while a tape records — the task's way into the tape
+# (`Idle::Tape`, not through the idle loop's 7 KB poll), the capture's and
+# the card loop's polls, the ring's write and a song's extraction step (the
+# half itself, once per 46 ms, is not in it). Built from `dev prof --faults` of a WAV tape
+# extracting a song (4,815 line loads/s, the CPU busy all the time, the
+# extraction at 0.5x real time). No playback runs during a tape: on
+# `play-block`'s physical lines (22–31), clear of `play-fill` (the card's
+# read path, 0–5), most of `games-io` (its write path) and `play-pcm`
+# (the task's poll).
+[[cluster]]
+name = "tape-work"
+bins = ["firmware"]
+starts_over = "play-block"
+fits_with = ["play-fill", "play-pcm"]
+symbols = [
+    "firmware::audio::Apart<firmware::tape::run_in_arena::*>::poll",
+    "firmware::tape::poll_at::<firmware::tape::run::*",
+    "firmware::tape::poll_at::<firmware::tape::card_loop::*",
+    "firmware::tape::poll_at::<firmware::tape::capture::*",
+    "embassy_futures::join::Join<*firmware::tape::*>::poll",
+    "embassy_futures::select::Select<<firmware::rec::Capture>::next::*>::poll",
+    "embassy_sync::channel::ReceiveFuture<embassy_sync::blocking_mutex::raw::CriticalSectionRawMutex, firmware::rec::Cmd, 2> as *>::poll",
+    "firmware::rec::Capture>::next::*",
+    "firmware::tape::count",
+    "firmware::tape::poll_at::<<orpheus_tape::io::Card<&mut [i16]>>::ring_step<*",
+    "firmware::tape::poll_at::<<orpheus_tape::io::Card<&mut [i16]>>::extract_step<*",
+    "orpheus_tape::io::Own<<orpheus_tape::io::Extract<&mut [i16]>>::step<*>::poll",
+    "orpheus_tape::io::Extract<&mut [i16]>>::write_out::<*",
+    "orpheus_fs::volume::Volume<yoton_bsp::card::Card>>::write::{closure#0}",
+    "orpheus_tape::io::Card<&mut [i16]>>::work::<*",
+    "embassy_sync::signal::Signal<embassy_sync::blocking_mutex::raw::NoopRawMutex, ()>>::wait::*",
+]
