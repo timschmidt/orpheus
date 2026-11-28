@@ -109,10 +109,10 @@ fn put(out: &mut PcmOut, f: u32) -> bool {
 /// writer more than a half ahead was the half being played), once per
 /// frame.
 fn clear_ahead(rt: &mut Rt) {
-    if rt.out.running {
-        tap_played();
-    }
     let r = PcmOut::reading();
+    if rt.out.running {
+        tap_played(r);
+    }
     let (mut c, to) = if OLD_CLEAR.load(Ordering::Relaxed) {
         // AQ-0b diagnostic: the span before the fix, and the frames of it
         // the DMA had still to play (`ui speech` `clob=`).
@@ -145,8 +145,7 @@ fn clear_ahead(rt: &mut Rt) {
 /// The frames the DMA fetched since the last look, up to its place, read
 /// back from the ring before anything writes their slots again (the
 /// writer, [`clear_ahead`]): what it played.
-fn tap_played() {
-    let r = PcmOut::reading();
+fn tap_played(r: orpheus_audio::pcm::Reading) {
     let upto = r.played.wrapping_mul(HALF as u32).wrapping_add(r.at);
     let post = TAP[T_POST_N].load(Ordering::Relaxed);
     let mut f = TAP[T_PLAYED_N].load(Ordering::Relaxed);
@@ -234,7 +233,7 @@ pub(super) fn alone() -> bool {
         rt.src.drop_stopped();
     }
     if rt.out.running {
-        tap_played();
+        tap_played(PcmOut::reading());
     }
     let g = crate::speech::gains();
     loop {
@@ -247,6 +246,11 @@ pub(super) fn alone() -> bool {
             tap_add(T_POST_ZERO, 1);
         }
         let v = u32::from(s as u16);
+        if rt.out.running && rt.out.book.fill == 0 {
+            // A new half replaces the one the DMA played a lap ago: what
+            // it played of it into the tap first.
+            tap_played(PcmOut::reading());
+        }
         if put(&mut rt.out, v | v << 16) && rt.out.running {
             let r = PcmOut::reading();
             let before = rt.out.book.written;
@@ -295,7 +299,7 @@ pub(super) fn end_alone() {
     }
     let rt = rt();
     if rt.out.running {
-        tap_played();
+        tap_played(PcmOut::reading());
         // SAFETY: channel 5 is this module's parent's; the alone output
         // owns it while `ALONE` was set.
         unsafe { DmaCh::steal(DAC_CH) }.abort();
