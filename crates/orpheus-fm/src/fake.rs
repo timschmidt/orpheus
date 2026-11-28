@@ -7,7 +7,30 @@
 use std::vec::Vec;
 
 use crate::chip::{Analog, Port, r02, r03, r04};
-use crate::rds::{PS_LEN, RT_LEN, group_0a, group_2a, group_4a};
+use crate::rds::{PS_LEN, RT_LEN, Tag, group_0a, group_2a, group_3a, group_4a, group_rtplus};
+
+/// A station whose RadioText and RadioText Plus the caller changes over
+/// time (UI-5e's scripted station in the simulator, 05 §7.3.1): it sends
+/// 0A, 2A with [`Scripted::rt`], RT+ in group 11A with the item toggle,
+/// running bit and two tags, and a 3A announcing RT+ now and then.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Scripted {
+    pub khz: u32,
+    /// The radio text (at most 64 bytes).
+    pub rt: Vec<u8>,
+    /// RadioText A/B flag (flips with a new text).
+    pub ab: bool,
+    /// RT+ item toggle (flips with a new item) and running bit.
+    pub toggle: bool,
+    pub running: bool,
+    /// Content type, start, length of the two tags.
+    pub tags: [Tag; 2],
+    /// No RT+ at all (a station with RadioText only).
+    pub plain: bool,
+}
+
+/// The RT+ carrier group of a scripted station: 11A.
+pub const RTPLUS_CODE: u8 = 22;
 
 /// A station of the fake's world.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -84,6 +107,8 @@ pub struct FakeChip {
     pub clock: Option<u64>,
     /// The minute whose group 4A was sent last.
     ct_min: u64,
+    /// A scripted station (its RDS follows this rather than its table row).
+    pub scripted: Option<Scripted>,
 }
 
 impl Default for FakeChip {
@@ -118,6 +143,7 @@ impl FakeChip {
             gain: 7,
             clock: None,
             ct_min: u64::MAX,
+            scripted: None,
         }
     }
 
@@ -242,8 +268,29 @@ impl FakeChip {
         if let Some(end) = rt.get_mut(s.rt.len()) {
             *end = 0x0D;
         }
-        let segs = s.rt.len().div_ceil(4).clamp(1, 16) as u32;
         let n = self.rds_n;
+        if let Some(sc) = self.scripted.as_ref().filter(|sc| sc.khz == s.khz) {
+            let mut rt = [b' '; RT_LEN];
+            for (o, c) in rt.iter_mut().zip(sc.rt.iter()) {
+                *o = *c;
+            }
+            if let Some(end) = rt.get_mut(sc.rt.len()) {
+                *end = 0x0D;
+            }
+            // The end mark too (a text of 4n characters needs one more).
+            let segs = (sc.rt.len() + 1).div_ceil(4).clamp(1, 16) as u32;
+            let k = n / 4;
+            return match n % 4 {
+                0 => group_0a(pi, (k % 4) as u8, &ps),
+                2 if !sc.plain => {
+                    group_rtplus(pi, RTPLUS_CODE, sc.toggle, sc.running, sc.tags[0], sc.tags[1])
+                }
+                3 if !sc.plain && k % 4 == 0 => group_3a(pi, RTPLUS_CODE),
+                _ => group_2a(pi, ((n / 2) % segs) as u8, sc.ab, &rt),
+            };
+        }
+        // The end mark too (a text of 4n characters needs one more).
+        let segs = (s.rt.len() + 1).div_ceil(4).clamp(1, 16) as u32;
         if n % 2 == 0 || s.rt.is_empty() {
             group_0a(pi, ((n / 2) % 4) as u8, &ps)
         } else {

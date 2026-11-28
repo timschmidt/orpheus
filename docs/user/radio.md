@@ -26,7 +26,8 @@ the app and the radio keeps playing ("FM" in the status bar).
 | **Hold Prev / Next** | Seek to the previous / next station |
 | **Up / Down** | Previous / next preset |
 | **OK** | Mute and unmute; starts the radio when it is off |
-| **Hold OK** | Radio off |
+| **Hold OK** | Radio off (while taping: "Stop recording?") |
+| **Hold Next** (taping) | Pause and resume the tape |
 | **Volume** | Radio volume |
 
 While a seek or an auto-scan runs, Prev or Next stops it; during a scan
@@ -39,6 +40,9 @@ Back stops it too. See also [keys](keys.md).
 | **Save preset** / **Remove preset** | Adds the station to the presets ("Saved · P03"), or removes it |
 | **Presets…** | The presets list |
 | **Auto-scan** | Finds the stations and makes them the presets |
+| **Record** / **Stop recording** | Tapes the radio (below) |
+| **Pause tape** / **Resume tape** | The deck's pause button |
+| **Recording settings…** | The tape's settings (below) |
 | **Force mono** | Plays every station in mono |
 | **Region** | Europe, United States, World, Japan, Wide band |
 | **Stop radio** | Radio off |
@@ -74,6 +78,12 @@ scan to stop) are also in [Settings](settings.md) › Radio. With
 Settings › Date & time › **Set from radio (RDS)** on, stations that send
 the time set the clock.
 
+## Taping the radio
+
+**Record** tapes the radio like a cassette deck: each song is kept as its
+own file, named from what the station sends, one copy of each song. See
+[Radio tapes](tapes.md).
+
 ## What has been tested
 
 On the player the tuner works (a scan found 13 local stations), the
@@ -84,5 +94,5 @@ sounds have not yet been checked by a person (user check 20 in
 
 ## Not yet
 
-**In progress**: renaming presets, and a Record item in the Radio menu
-(use the [Recorder](recorder.md) with Source: FM radio).
+**In progress**: renaming presets; a question before music or the USB
+drive stops a tape (they stop it at once, keeping what is finished).

@@ -46,6 +46,12 @@ pub struct SimLib {
 }
 
 impl SimLib {
+    /// The open library (the tape's duplicate check asks it, UI-5e).
+    #[must_use]
+    pub fn library(&self) -> Library {
+        self.lib
+    }
+
     /// Open the library on the card if it has a complete one (a browser
     /// session restores the previous visit's), else build it (as the
     /// firmware does: steps in sessions that are suspended in between).
@@ -55,6 +61,14 @@ impl SimLib {
             Some(l) => l,
             None => Self::build_new(vol)?,
         };
+        Some(Self::with(vol, lib))
+    }
+
+    /// Build anew (an update after a tape, UI-5e: the scan merges the
+    /// additions journal).
+    #[must_use]
+    pub fn rebuild(vol: &mut Vol) -> Option<SimLib> {
+        let lib = Self::build_new(vol)?;
         Some(Self::with(vol, lib))
     }
 

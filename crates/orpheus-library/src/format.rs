@@ -48,13 +48,17 @@
 //!   `GALBYEAR` (genre-album rows by genre-artist, year, name).
 //! * Letter runs (`first row u32, letter u32`) of the Artists, Albums,
 //!   Genres and Songs lists.
+//! * `SONGKEY` (UI-5e, the canonical song index): 16-byte rows
+//!   `[song key u64 BE][locator dir u32 BE][locator index u32 BE]` sorted
+//!   by key ([`crate::song::key`] of the normalised artist and title), for
+//!   [`crate::Library::find_song`].
 
 use orpheus_fs::Locator;
 
 pub(crate) const HEADER: usize = 512;
 pub(crate) const MAGIC: [u8; 4] = *b"YLIB";
 /// Bump when the file layout or an order changes.
-pub const VERSION: u16 = 1;
+pub const VERSION: u16 = 2;
 const HDR_CRC: usize = 508;
 const SEC_TABLE: usize = 48;
 
@@ -82,10 +86,14 @@ pub enum Sec {
     LAlbums,
     LGenres,
     LSongs,
+    SongKey,
 }
 
 /// Number of sections.
-pub const SECTIONS: usize = 20;
+pub const SECTIONS: usize = 21;
+
+/// Bytes per `SONGKEY` row.
+pub(crate) const KEY_ROW: usize = 16;
 const _: () = assert!(SEC_TABLE + 12 * SECTIONS <= HDR_CRC);
 
 /// String kinds (sections of `STR`, in this order).

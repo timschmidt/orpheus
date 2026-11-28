@@ -208,8 +208,8 @@ fn auto_scan_asks_before_replacing_and_fills_strongest_first() {
 #[test]
 fn region_and_mono_from_the_menu() {
     let mut s = sim(&format!("set:radio=99900 {APP}"));
-    // Menu › Region › Japan (fourth choice).
-    run(&mut s, "menu down*4 ok down*3 ok wait:300 back back");
+    // Menu › Region › Japan (fourth choice; Record and Recording settings… come before it since UI-5e).
+    run(&mut s, "menu down*6 ok down*3 ok wait:300 back back");
     assert_eq!(s.sys.setting(id::RADIO_REGION), 3);
     assert_eq!(khz(&s), 95_000, "99.9 is outside 76–95: snapped");
     assert_eq!(s.sys.radio.chip.khz(), 95_000);
@@ -217,7 +217,7 @@ fn region_and_mono_from_the_menu() {
     run(&mut s, "set:0x0701=0 wait:300");
     run(&mut s, "set:radio=101900 wait:200");
     assert!(s.sys.radio().stereo);
-    run(&mut s, "menu down*3 ok wait:300 back");
+    run(&mut s, "menu down*5 ok wait:300 back");
     assert_eq!(s.sys.setting(id::FORCE_MONO), 1);
     assert!(s.sys.radio.chip.mono());
     assert!(!s.sys.radio().stereo);

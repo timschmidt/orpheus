@@ -47,6 +47,8 @@ pub enum Unit {
     Kg,
     /// Metres per second (wind).
     MetresPerSecond,
+    /// Minutes (the radio tape's buffer).
+    Minutes,
     /// Quarters shown as a speed ("1.25×"): the screen reader's speech
     /// rate (A11Y-1).
     #[cfg(feature = "screen-reader")]
@@ -230,7 +232,11 @@ pub const OUTPUT: &[Choice] = ch![S(Str::Headphones), S(Str::AppBluetooth)];
 ///   Home had twelve apps hid every app added after it (Books, bit 12, on
 ///   the owner's player). Now [`id::HOME_HIDDEN`] (`0x030E`), the apps
 ///   hidden: a new app is shown until hidden.
-pub const RETIRED: &[u16] = &[0x0301, 0x0C07, 0x030B];
+/// * `0x0801`: Settings › Recording › Source (Microphone / FM radio) until
+///   2026-11-28 (UI-5e): recording the radio moved to the Radio app's
+///   tape (05 §7.3.1); the Recorder records the microphone only, so a
+///   stored FM radio reads as Microphone.
+pub const RETIRED: &[u16] = &[0x0301, 0x0C07, 0x030B, 0x0801];
 
 /// Settings-store key of the last connected Bluetooth device (6 bytes, as
 /// the module sends the address; the firmware's `bt::LAST_KEY`).
@@ -318,6 +324,22 @@ pub mod id {
     pub const RADIO_REGION: SettingId = SettingId(0x0701);
     pub const FORCE_MONO: SettingId = SettingId(0x0702);
     pub const SEEK_SENSITIVITY: SettingId = SettingId(0x0703);
+    /// Radio › Recording settings… (UI-5e, 05 §7.3.1): the tape's format
+    /// (WAV, WAV ADPCM, FLAC), quality (16 / 44.1 / 48 kHz stereo),
+    /// automatic gain, keep (songs only, everything), partial songs, tape
+    /// length (C60, C90, C120, unlimited), buffer (2–60 min) and split
+    /// search (tighter, normal, looser); all but the buffer packed into
+    /// [`TAPE_WORD`].
+    pub const TAPE_FORMAT: SettingId = SettingId(0x0704);
+    pub const TAPE_QUALITY: SettingId = SettingId(0x0705);
+    pub const TAPE_AGC: SettingId = SettingId(0x0706);
+    pub const TAPE_KEEP: SettingId = SettingId(0x0707);
+    pub const TAPE_PARTIAL: SettingId = SettingId(0x0708);
+    pub const TAPE_LENGTH: SettingId = SettingId(0x0709);
+    pub const TAPE_BUFFER: SettingId = SettingId(0x070A);
+    pub const TAPE_SPLIT: SettingId = SettingId(0x070B);
+    /// The word the tape's settings are packed into.
+    pub const TAPE_WORD: SettingId = SettingId(0x0D51);
     /// The radio's last frequency, in 10 kHz (UI-5a).
     pub const RADIO_FREQ: SettingId = SettingId(0x0D50);
     /// Steps (05 §7.7, UI-5c): daily goal, stride (cm), weight (kg),
@@ -329,12 +351,11 @@ pub mod id {
     pub const STEP_UNITS: SettingId = SettingId(0x0D23);
     pub const STEP_BACKGROUND: SettingId = SettingId(0x0D24);
     pub const STEP_SENSITIVITY: SettingId = SettingId(0x0D25);
-    /// Recorder (05 §7.5, UI-5b): source (Microphone, FM radio, Line-in),
-    /// format (WAV, WAV ADPCM, FLAC), quality (16 / 44.1 / 48 kHz), gain
-    /// mode (manual, automatic), manual input gain (dB from the source's
-    /// default), voice activation (off, −50, −40, −30 dBFS), auto split
-    /// (off, 15, 30, 60 min), monitor, low-cut.
-    pub const REC_SOURCE: SettingId = SettingId(0x0801);
+    /// Recorder (05 §7.5, UI-5b): format (WAV, WAV ADPCM, FLAC), quality
+    /// (16 / 44.1 / 48 kHz), gain mode (manual, automatic), manual input
+    /// gain (dB from the microphone's default), voice activation (off,
+    /// −50, −40, −30 dBFS), auto split (off, 15, 30, 60 min), monitor,
+    /// low-cut. The source (0x0801) is retired (UI-5e): the microphone.
     pub const REC_FORMAT: SettingId = SettingId(0x0802);
     pub const REC_QUALITY: SettingId = SettingId(0x0803);
     pub const REC_GAIN_MODE: SettingId = SettingId(0x0804);
@@ -528,12 +549,28 @@ const RADIO: &[Setting] = &[
     ),
     t(0x0702, Str::ForceMono, 0),
     c(0x0703, Str::SeekSensitivity, ch![S(Str::Low), S(Str::Medium), S(Str::High)], 1),
+    // The radio's tape (UI-5e, 05 §7.3.1): Format, Quality and Automatic
+    // gain as the Recorder's (stereo; automatic gain off by default here:
+    // broadcast audio is levelled already), then the tape's own.
+    c(0x0704, Str::RecFormat, ch![Lit("WAV"), Lit("WAV ADPCM"), Lit("FLAC")], 2).packed(0x0D51, 0, 2),
+    c(0x0705, Str::Quality, ch![S(Str::QVoice), S(Str::QStandard), S(Str::QHigh)], 1).packed(0x0D51, 2, 2),
+    t(0x0706, Str::AutoGain, 0).packed(0x0D51, 4, 1),
+    c(0x0707, Str::TapeKeep, ch![S(Str::KeepSongs), S(Str::KeepEverything)], 0).packed(0x0D51, 5, 1),
+    t(0x0708, Str::PartialSongs, 0).packed(0x0D51, 6, 1),
+    c(0x0709, Str::TapeLength, ch![Lit("C60"), Lit("C90"), Lit("C120"), S(Str::Unlimited)], 1)
+        .packed(0x0D51, 7, 2),
+    r(0x070A, Str::TapeBuffer, 2, 60, 1, Unit::Minutes, 15),
+    c(0x070B, Str::SplitSearch, ch![S(Str::SearchTighter), S(Str::TextNormal), S(Str::SearchLooser)], 1)
+        .packed(0x0D51, 9, 2),
 ];
 
+/// The default of the tape's word 0x0D51: FLAC, 44.1 kHz, C90, Normal
+/// split search, the rest off.
+const TAPE_WORD_DEFAULT: i16 = 2 | (1 << 2) | (1 << 7) | (1 << 9);
+
 const RECORDING: &[Setting] = &[
-    // Line-in (value 2) retired 2026-11-27: the YM03 has no line input
-    // (01 §2, U-AUD-4); a stored 2 reads as the default, Microphone.
-    c(0x0801, Str::RecSource, ch![S(Str::Microphone), S(Str::FmRadio)], 0),
+    // Source (0x0801) retired 2026-11-28 (UI-5e): the radio is recorded
+    // by the Radio app's tape; the Recorder records the microphone.
     // The formats built (AU-13); MP3 and Opus are not.
     c(0x0802, Str::RecFormat, ch![Lit("WAV"), Lit("WAV ADPCM"), Lit("FLAC")], 0),
     c(0x0803, Str::Quality, ch![S(Str::QVoice), S(Str::QStandard), S(Str::QHigh)], 1),
@@ -688,6 +725,8 @@ pub const APP_ITEMS: &[Setting] = &[
     r(0x0D18, Str::EqCustom2, -12, 12, 1, Unit::Db, 0),
     r(0x0D19, Str::EqCustom2, -12, 12, 1, Unit::Db, 0),
     r(0x0D50, Str::AppRadio, 6500, 10800, 5, Unit::None, 8750),
+    // The radio tape's settings, packed (UI-5e).
+    r(0x0D51, Str::TapeSettingsDots, i16::MIN, i16::MAX, 1, Unit::None, TAPE_WORD_DEFAULT),
     // Steps (UI-5c).
     r(0x0D20, Str::DailyGoal, 1000, 30000, 500, Unit::None, 10000),
     r(0x0D21, Str::StrideLength, 30, 150, 1, Unit::Cm, 70),
@@ -877,7 +916,7 @@ pub fn def(id: SettingId) -> Option<&'static Setting> {
 /// Number of stored items (the games' settings with the `games` feature,
 /// the reading settings' word with `books`, the Sequencer's word with
 /// `seq`, the screen reader's speech rate and word with `screen-reader`).
-pub const STORED: usize = 98 + GAMES_STORED + BOOKS_STORED + SEQ_STORED + READER_STORED;
+pub const STORED: usize = 99 + GAMES_STORED + BOOKS_STORED + SEQ_STORED + READER_STORED;
 #[cfg(feature = "screen-reader")]
 const READER_STORED: usize = 2;
 #[cfg(not(feature = "screen-reader"))]
@@ -988,10 +1027,14 @@ pub fn format_value<const N: usize>(s: &Setting, v: i16, lang: Lang, out: &mut S
                 out.push(' ');
                 out.push_str(lang.get(Str::PerDay));
             }
-            Unit::Cm | Unit::Kg => {
+            Unit::Cm | Unit::Kg | Unit::Minutes => {
                 out.push_i32(i32::from(v));
                 out.push(' ');
-                out.push_str(lang.get(if unit == Unit::Cm { Str::Cm } else { Str::Kg }));
+                out.push_str(lang.get(match unit {
+                    Unit::Cm => Str::Cm,
+                    Unit::Kg => Str::Kg,
+                    _ => Str::MinutesShort,
+                }));
             }
             Unit::MetresPerSecond => {
                 out.push_i32(i32::from(v));
@@ -1552,20 +1595,65 @@ mod tests {
 
     /// Regression (DOC-2 finding, 2026-11-27): Settings › Recording ›
     /// Source offered "Line-in", but the YM03 has no line input (01 §2,
-    /// U-AUD-4), so choosing it recorded nothing useful. The value is
-    /// retired: two choices, and a store that holds 2 reads as Microphone.
+    /// U-AUD-4), so choosing it recorded nothing useful. Since UI-5e
+    /// (2026-11-28) the whole Source is retired: the radio is recorded by
+    /// the Radio app's tape; a store holding 0x0801 (FM radio or Line-in)
+    /// is skipped and the Recorder records the microphone.
     #[test]
     fn regress_rec_source_line_in_retired() {
-        let d = def(id::REC_SOURCE).unwrap();
-        let Kind::Choice(cs) = d.kind else { panic!("Source is a choice") };
-        assert_eq!(cs.len(), 2, "Microphone and FM radio only");
+        assert!(def(SettingId(0x0801)).is_none());
+        assert!(RETIRED.contains(&0x0801));
         let mut c = SettingsCache::new();
-        c.load(id::REC_SOURCE.0, &encode(2));
-        assert_eq!(c.get(id::REC_SOURCE), 0, "a stored Line-in reads as Microphone");
-        assert!(!c.set(id::REC_SOURCE, 2), "Line-in cannot be chosen");
-        assert_eq!(crate::services::rec_source(2), crate::services::RecSource::Mic);
-        c.load(id::REC_SOURCE.0, &encode(1));
-        assert_eq!(c.get(id::REC_SOURCE), 1, "FM radio stays");
+        for v in [1, 2] {
+            c.load(0x0801, &encode(v));
+        }
+        assert!(!c.set(SettingId(0x0801), 1), "nothing to set");
+        assert_eq!(c.take_dirty().count(), 0, "a stored Source is skipped");
+    }
+
+    /// UI-5e: the tape's settings live in bits of the word 0x0D51 (Buffer
+    /// on its own key), in the Radio group after Seek sensitivity, set and
+    /// read without touching each other; the defaults are FLAC, 44.1 kHz,
+    /// automatic gain off, songs only, partial songs off, C90, 15 min,
+    /// normal search.
+    #[test]
+    fn tape_packed() {
+        let ids: Vec<u16> = RADIO.iter().map(|s| s.id.0).collect();
+        assert_eq!(
+            ids,
+            [0x0701, 0x0702, 0x0703, 0x0704, 0x0705, 0x0706, 0x0707, 0x0708, 0x0709, 0x070A, 0x070B]
+        );
+        let mut c = SettingsCache::new();
+        let all = [
+            id::TAPE_FORMAT,
+            id::TAPE_QUALITY,
+            id::TAPE_AGC,
+            id::TAPE_KEEP,
+            id::TAPE_PARTIAL,
+            id::TAPE_LENGTH,
+            id::TAPE_BUFFER,
+            id::TAPE_SPLIT,
+        ];
+        let defaults: Vec<i16> = all.iter().map(|&k| c.get(k)).collect();
+        assert_eq!(defaults, [2, 1, 0, 0, 0, 1, 15, 1]);
+        for &k in &all {
+            let d = def(k).unwrap();
+            assert_eq!(d.pack.is_none(), k == id::TAPE_BUFFER, "{:#06x}", k.0);
+        }
+        assert!(c.set(id::TAPE_LENGTH, 3));
+        assert!(c.set(id::TAPE_SPLIT, 2));
+        assert!(c.set(id::TAPE_AGC, 1));
+        assert!(c.set(id::TAPE_BUFFER, 60));
+        assert_eq!(
+            all.iter().map(|&k| c.get(k)).collect::<Vec<_>>(),
+            [2, 1, 1, 0, 0, 3, 60, 2],
+            "the others untouched"
+        );
+        c.set(id::TAPE_BUFFER, 61);
+        assert_eq!(c.get(id::TAPE_BUFFER), 15, "2–60 min: out of range is the default");
+        let mut written: Vec<u16> = c.take_dirty().map(|(k, _)| k).collect();
+        written.sort_unstable();
+        assert_eq!(written, [id::TAPE_BUFFER.0, id::TAPE_WORD.0]);
     }
 
     /// Display › Brightness offers the stock levels 1–11, default 6

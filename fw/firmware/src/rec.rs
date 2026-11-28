@@ -46,7 +46,7 @@ use embassy_sync::blocking_mutex::raw::CriticalSectionRawMutex;
 use embassy_sync::channel::Channel;
 use embassy_sync::signal::Signal;
 use embassy_time::{Instant, Timer};
-use orpheus_apps::services::{FileRef, RecEnd, RecPhase, RecSettings};
+use orpheus_apps::services::{FileRef, RecEnd, RecPhase, RecSettings, TapeInfo, TapeNote, TapePhase};
 use orpheus_fs::{DirEntry, File, Locator, OpenMode, Volume};
 use orpheus_rec::chain::Chain;
 use orpheus_rec::encoder::{BUF_SAMPLES, MAX_BLOCK_BYTES, MAX_HEADER};
@@ -70,7 +70,7 @@ type Vol = Volume<'static, Card>;
 /// The ADC's DMA channel (01-hardware §6 plan).
 const DMA_CH: usize = dma::RING_CH;
 /// Capture ring: two halves.
-const CAP_BYTES: usize = 16 * 1024;
+pub(crate) const CAP_BYTES: usize = 16 * 1024;
 /// Preferred card write and the latency bound.
 const CHUNK: usize = 8 * 1024;
 const MAX_WAIT_MS: u32 = 1000;
@@ -87,7 +87,11 @@ pub struct Shared {
     phase: AtomicU8,
     /// [`RecEnd`] code + 1 (0 none).
     ended: AtomicU8,
-    /// Bit 0 clip, 1 voice activation waiting, 2 developer recording.
+    /// Bit 0 clip, 1 voice activation waiting, 2 developer recording, 3
+    /// the radio's tape runs (UI-5e): the block then reports the tape
+    /// (`phase`, `elapsed_ms` the counter, `marks` the songs saved, `kind`
+    /// the side, `ended` the last note + 1, `left_s` the note's number,
+    /// `fm_khz` the station, `name` the song taped or a note's song).
     flags: AtomicU8,
     /// Source, format, channels: `src | fmt << 2 | ch << 4`.
     kind: AtomicU8,
@@ -295,6 +299,194 @@ pub fn active() -> bool {
     phase_of(shared().phase.load(Relaxed)).is_recording()
 }
 
+// ----------------------------------------------------------- the tape
+
+const TAPE: u8 = 8;
+
+/// The radio's tape runs (the block reports it).
+#[must_use]
+pub fn tape_on() -> bool {
+    shared().flags.load(Relaxed) & TAPE != 0
+}
+
+/// The tape starts on `khz`.
+pub fn tape_begin(khz: u32) {
+    let s = shared();
+    s.flags.store(TAPE, Relaxed);
+    s.ring_peak.store(0, Relaxed);
+    s.lost_frames.store(0, Relaxed);
+    s.written.store(0, Relaxed);
+    s.elapsed_ms.store(0, Relaxed);
+    s.marks.store(0, Relaxed);
+    s.kind.store(0, Relaxed);
+    s.fm_khz.store(khz, Relaxed);
+    set_name("");
+    s.seq.fetch_add(1, Relaxed);
+}
+
+/// The tape is over: the block is the recorder's again.
+pub fn tape_end() {
+    let s = shared();
+    s.flags.store(0, Relaxed);
+    s.phase.store(phase_code(RecPhase::Off), Relaxed);
+    set_name("");
+    s.seq.fetch_add(1, Relaxed);
+}
+
+pub fn tape_set_phase(p: RecPhase) {
+    set_phase(p);
+}
+
+pub fn tape_elapsed(ms: u64) {
+    let s = shared();
+    let v = ms.min(u64::from(u32::MAX)) as u32;
+    // A change of the shown second is a change for the UI.
+    if s.elapsed_ms.swap(v, Relaxed) / 1000 != v / 1000 {
+        s.seq.fetch_add(1, Relaxed);
+    }
+}
+
+/// The song being taped ("Artist – Title", `""` none).
+pub fn tape_song(t: &str) {
+    set_name(t);
+    shared().seq.fetch_add(1, Relaxed);
+}
+
+/// Songs saved and the side.
+pub fn tape_saved(n: u16, side: u8) {
+    let s = shared();
+    s.marks.store(u32::from(n), Relaxed);
+    s.kind.store(side, Relaxed);
+    s.seq.fetch_add(1, Relaxed);
+}
+
+/// A note of the deck (and the song it is about, in the name until the
+/// next song).
+pub fn tape_note(n: TapeNote, song: &str) {
+    let s = shared();
+    // Codes above the recorder's `RecEnd` ones (1–5), so that its view
+    // never takes a tape's note for how a recording ended.
+    let c = 0x10
+        + match n {
+            TapeNote::Already => 1,
+            TapeNote::Replaced => 2,
+            TapeNote::Lost => 3,
+            TapeNote::Turned => 4,
+            TapeNote::Full => 5,
+            TapeNote::TapeOnly => 6,
+            TapeNote::CardFull => 7,
+            TapeNote::CardError => 8,
+            TapeNote::NoCard => 9,
+        };
+    set_name(song);
+    s.ended.store(c, Relaxed);
+    s.left_s.fetch_add(1, Relaxed);
+    s.seq.fetch_add(1, Relaxed);
+}
+
+/// The tape as the UI shows it.
+#[must_use]
+pub fn tape_view() -> TapeInfo {
+    let s = shared();
+    let on = tape_on();
+    let phase = if on {
+        match phase_of(s.phase.load(Relaxed)) {
+            RecPhase::Waiting | RecPhase::Armed => TapePhase::Starting,
+            RecPhase::Paused => TapePhase::Paused,
+            RecPhase::Saving => TapePhase::Stopping,
+            RecPhase::Recording => TapePhase::Recording,
+            RecPhase::Off => TapePhase::Off,
+        }
+    } else {
+        TapePhase::Off
+    };
+    let note = match s.ended.load(Relaxed) {
+        0x11 => Some(TapeNote::Already),
+        0x12 => Some(TapeNote::Replaced),
+        0x13 => Some(TapeNote::Lost),
+        0x14 => Some(TapeNote::Turned),
+        0x15 => Some(TapeNote::Full),
+        0x16 => Some(TapeNote::TapeOnly),
+        0x17 => Some(TapeNote::CardFull),
+        0x18 => Some(TapeNote::CardError),
+        0x19 => Some(TapeNote::NoCard),
+        _ => None,
+    };
+    TapeInfo {
+        phase,
+        elapsed_ms: if on { s.elapsed_ms.load(Relaxed) } else { 0 },
+        side: if on { s.kind.load(Relaxed) } else { 0 },
+        saved: if on { u16::try_from(s.marks.load(Relaxed)).unwrap_or(u16::MAX) } else { 0 },
+        song: on,
+        note,
+        note_seq: s.left_s.load(Relaxed) as u16,
+    }
+}
+
+/// The tape's counters for `tape status`: the stage's fill and its peak,
+/// frames lost to a slow card, bytes written to songs.
+pub fn tape_stats(stage: u32, lost: u64, song_bytes: u64) {
+    let s = shared();
+    s.ring.store(stage, Relaxed);
+    s.ring_peak.fetch_max(stage, Relaxed);
+    s.lost_frames.store(lost.min(u64::from(u32::MAX)) as u32, Relaxed);
+    s.written.store(song_bytes.min(u64::from(u32::MAX)) as u32, Relaxed);
+}
+
+/// `tape status`: the tape as the UI sees it and its counters.
+pub fn tape_status() {
+    let s = shared();
+    let v = tape_view();
+    let mut name = orpheus_ui::text::StrBuf::<40>::new();
+    file_name(&mut name);
+    reply(|w| {
+        w.s(t!(b"tape "))
+            .s(match v.phase {
+                TapePhase::Off => t!(b"off"),
+                TapePhase::Starting => t!(b"starting"),
+                TapePhase::Recording => t!(b"recording"),
+                TapePhase::Paused => t!(b"paused"),
+                TapePhase::Stopping => t!(b"stopping"),
+            })
+            .s(t!(b" ms="))
+            .u(u64::from(v.elapsed_ms))
+            .s(t!(b" saved="))
+            .u(u64::from(v.saved))
+            .s(t!(b" side="))
+            .u(u64::from(v.side))
+            .s(t!(b" note="))
+            .u(u64::from(s.ended.load(Relaxed)))
+            .s(t!(b"/"))
+            .u(u64::from(v.note_seq))
+            .s(t!(b" fm="))
+            .u(u64::from(s.fm_khz.load(Relaxed)))
+            .s(t!(b" stage="))
+            .u(u64::from(s.ring.load(Relaxed)))
+            .s(t!(b" stage_peak="))
+            .u(u64::from(s.ring_peak.load(Relaxed)))
+            .s(t!(b" lost_frames="))
+            .u(u64::from(s.lost_frames.load(Relaxed)))
+            .s(t!(b" song_bytes="))
+            .u(u64::from(s.written.load(Relaxed)))
+            .s(t!(b" song="))
+            .s(name.as_str().as_bytes());
+    });
+}
+
+/// The recorder's settings for the tape's capture: the tuner, stereo, at
+/// `rate`, the ADC's own gain (the tape's AGC is in its live side).
+#[must_use]
+pub fn fm_settings(rate: u32) -> RecSettings {
+    RecSettings {
+        source: Source::Fm,
+        params: Params { rate, channels: 2, format: Format::Wav, level: 1 },
+        chain: orpheus_rec::chain::ChainConfig::default(),
+        gain_db: 0,
+        split_min: 0,
+        monitor: false,
+    }
+}
+
 /// `/Recordings`' first cluster (0: not there).
 #[must_use]
 pub fn rec_dir() -> u32 {
@@ -329,6 +521,9 @@ pub enum Cmd {
     Mark,
     /// The manual input gain changed (dB from the source's default).
     Gain(i8),
+    /// The radio's tape (UI-5e, `crate::tape`): start with these settings
+    /// on this station (kHz; Pause, Resume and Stop are the recorder's).
+    Tape(orpheus_tape::Config, u32),
 }
 
 pub static REQ: Channel<CriticalSectionRawMutex, Cmd, 2> = Channel::new();
@@ -380,8 +575,9 @@ fn input_of(s: Source) -> Input {
     }
 }
 
-/// The ADC running into the capture ring by DMA.
-struct Capture {
+/// The ADC running into the capture ring by DMA (also the radio tape's,
+/// `crate::tape`).
+pub(crate) struct Capture {
     ch: DmaCh,
     ring: *mut i16,
     base: u32,
@@ -393,7 +589,7 @@ struct Capture {
 
 impl Capture {
     /// Start the converter, wait for it to settle, start the DMA.
-    async fn start(s: &RecSettings, ring: *mut u8) -> Capture {
+    pub(crate) async fn start(s: &RecSettings, ring: *mut u8) -> Capture {
         let input = input_of(s.source);
         let (analog, _) = input.default_gain();
         let digital = adc::digital_for(input, if s.chain.agc { 0 } else { s.gain_db });
@@ -418,7 +614,7 @@ impl Capture {
 
     /// The next finished half and the frames lost before it (the DMA
     /// lapped this reader).
-    async fn next(&mut self) -> (&mut [i16], u64) {
+    pub(crate) async fn next(&mut self) -> (&mut [i16], u64) {
         let mut e = dma::events(DMA_CH).wrapping_sub(self.base);
         if e == self.taken {
             e = self.ch.wait_events(self.base.wrapping_add(self.taken)).await.wrapping_sub(self.base);
@@ -440,7 +636,7 @@ impl Capture {
         (s, lost)
     }
 
-    fn stop(self) {
+    pub(crate) fn stop(self) {
         CAP_RING.store(0, Relaxed);
         self.ch.abort();
         self.ch.disable_irq();
@@ -550,7 +746,7 @@ fn carve(arena: &mut [u8]) -> Option<Bufs> {
     }
 }
 
-fn stamp() -> Option<Stamp> {
+pub(crate) fn stamp() -> Option<Stamp> {
     if !atj2157_hal::rtc_clock::running() {
         return None;
     }
@@ -594,7 +790,7 @@ async fn create(vol: &mut Vol, dir: &str, s: &RecSettings, fm_khz: u32) -> Optio
 }
 
 /// The clock into the file system's time stamps.
-fn fs_time(vol: &mut Vol) {
+pub(crate) fn fs_time(vol: &mut Vol) {
     if let Some(t) = stamp() {
         vol.set_time(orpheus_fs::DateTime {
             year: t.year,
@@ -751,7 +947,7 @@ async fn record(
                             adc::set_gain(input.default_gain().0, adc::digital_for(input, g));
                         }
                         Cmd::Arm(n) => ss.set_chain(n.chain),
-                        Cmd::Start { .. } => {}
+                        Cmd::Start { .. } | Cmd::Tape(..) => {}
                         Cmd::Stop | Cmd::Disarm => {
                             if matches!(c, Cmd::Disarm) {
                                 pending = Some(Cmd::Disarm);
@@ -909,20 +1105,66 @@ pub async fn run(vol: &mut Vol, arena: &mut [u8], first: Cmd) {
 /// Delete a recording (Recorder › Recordings…, 05 §7.5): only a file in
 /// `/Recordings`, with the write prefix moved there for the one remove.
 pub async fn delete(vol: &mut Vol, f: FileRef) -> bool {
+    // Run to completion in a frame of its own (`spin`, as the library's
+    // sessions): the card task's future, which is `.bss`, does not hold
+    // the walk of the tapes' folder (UI-5e).
+    core::future::poll_fn(|cx| core::task::Poll::Ready(delete_now(vol, cx, f))).await
+}
+
+#[inline(never)]
+fn delete_now(vol: &mut Vol, cx: &mut core::task::Context<'_>, f: FileRef) -> bool {
+    use orpheus_index::card::spin;
     let dir = rec_dir();
-    if dir == 0 || f.dir != dir {
+    if dir == 0 {
         return false;
     }
     let mut e = DirEntry::new();
-    if vol.open_locator(Locator { dir: f.dir, index: f.index }, &mut e).await.is_err() || e.is_dir() {
+    if spin(cx, vol.open_locator(Locator { dir: f.dir, index: f.index }, &mut e)).is_err() || e.is_dir() {
         return false;
     }
-    let mut p = Path::of(name::FOLDER);
+    let file = orpheus_tape::name::FileName::of(e.name());
+    // A recording in `/Recordings`, or a radio tape's song in its folder
+    // under `/Recordings/Radio` (UI-5e).
+    let mut p = orpheus_tape::name::Path::new();
+    if f.dir == dir {
+        p.push(name::FOLDER);
+    } else {
+        let Ok(mut c) = spin(cx, vol.open_dir(orpheus_tape::name::RADIO_DIR)) else { return false };
+        let mut found = false;
+        for _ in 0..1000 {
+            match spin(cx, vol.read_dir(&mut c, &mut e)) {
+                Ok(true) => {}
+                _ => break,
+            }
+            if e.is_dir() && e.first_cluster() == f.dir {
+                p.push(orpheus_tape::name::RADIO_DIR);
+                p.push("/");
+                p.push(e.name());
+                found = true;
+                break;
+            }
+        }
+        if !found {
+            return false;
+        }
+    }
     p.push("/");
-    p.push(e.name());
+    p.push(file.as_str());
     vol.set_write_prefix(Some(name::FOLDER));
-    let ok = vol.remove(p.as_str()).await.is_ok() && vol.flush().await.is_ok();
+    let ok = spin(cx, vol.remove(p.as_str())).is_ok() && spin(cx, vol.flush()).is_ok();
     vol.set_write_prefix(Some("/.orpheus"));
+    if ok {
+        // The library's journal (04 §6.4): it is gone before any rescan.
+        let hash = orpheus_player::name_hash(file.as_str());
+        let mut b = [0u8; orpheus_library::journal::FIXED];
+        let n = orpheus_library::journal::Row::remove(Locator { dir: f.dir, index: f.index }, hash)
+            .encode(&mut b);
+        if let Ok(mut j) = spin(cx, vol.open(orpheus_library::journal::PATH, OpenMode::Create)) {
+            j.set_position(j.size());
+            let _ = spin(cx, vol.write(&mut j, &b[..n]));
+            let _ = spin(cx, vol.close(j));
+        }
+    }
     ok
 }
 

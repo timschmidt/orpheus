@@ -143,6 +143,12 @@ impl<B: AsRef<[i16]> + AsMut<[i16]>> Encoder<B> {
         self.p
     }
 
+    /// The block buffer back (the next file's encoder reuses it).
+    #[must_use]
+    pub fn into_buf(self) -> B {
+        self.buf
+    }
+
     /// Frames per encoded block.
     #[must_use]
     pub fn block_frames(&self) -> usize {

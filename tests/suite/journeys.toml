@@ -215,7 +215,7 @@ rects = [
     { x = 0, y = 0, w = 128, h = 14, why = "status bar" },
     { x = 0, y = 14, w = 128, h = 26, why = "radio behind the sheet" },
     { x = 0, y = 48, w = 128, h = 19, why = "Save or Remove preset (on a preset or not)" },
-    { x = 88, y = 105, w = 40, h = 19, why = "Force mono switch (a setting)" },
+    { x = 88, y = 105, w = 40, h = 19, why = "the fourth row: Record (UI-5e; Force mono comes later)" },
 ]
 
 [[journey]]
@@ -274,7 +274,7 @@ defaults = false
 rects = [
     { x = 0, y = 0, w = 128, h = 14, why = "status bar" },
     { x = 0, y = 14, w = 128, h = 26, why = "the recorder behind the sheet" },
-    { x = 88, y = 105, w = 40, h = 19, why = "Automatic gain switch (a setting)" },
+    { x = 88, y = 86, w = 40, h = 19, why = "Automatic gain switch (a setting; the third row since Source left, UI-5e)" },
 ]
 
 # The vault (NOR 0x7DE000) is the owner's: never set up, wiped or written

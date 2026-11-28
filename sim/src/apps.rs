@@ -45,6 +45,7 @@ use crate::radio::SimRadio;
 use crate::recorder::SimRecorder;
 use crate::seq::SimSeq;
 use crate::steps::FakeSteps;
+use crate::tape::SimTape;
 use crate::{Host, packs};
 
 /// Something the screens asked the services to do.
@@ -75,6 +76,8 @@ pub struct HostServices {
     /// The recorder (UI-5b): the firmware's session over a fake ADC,
     /// writing to the simulated card.
     pub rec: SimRecorder,
+    /// The radio's tape (UI-5e).
+    pub tape: SimTape,
     pub langs: Vec<Lang>,
     pub lang: Lang,
     pub dual_boot: bool,
@@ -192,6 +195,7 @@ impl HostServices {
             radio: SimRadio::default(),
             radio_on: false,
             rec: SimRecorder::default(),
+            tape: SimTape::default(),
             langs: vec![Lang::ENGLISH, packs::russian(), packs::japanese()],
             lang: Lang::ENGLISH,
             dual_boot: true,
@@ -442,6 +446,15 @@ impl StorageService for HostServices {
 
 impl PlaybackService for HostServices {
     fn playing(&self) -> Option<Playing<'_>> {
+        // The radio's tape: the red dot and the station (● FM).
+        if self.tape.phase.is_on() {
+            return Some(Playing {
+                source: Source::Recording,
+                title: self.radio.title(),
+                artist: "",
+                progress: 0,
+            });
+        }
         // Recording: the status bar's red dot (no playback meanwhile).
         if self.rec.phase.is_recording() {
             return Some(Playing {
@@ -566,6 +579,53 @@ impl RadioService for HostServices {
         let ok = self.radio.preset_op(op);
         self.radio_events();
         ok
+    }
+
+    fn tape(&self) -> services::TapeInfo {
+        self.tape.info()
+    }
+
+    fn tape_request(&mut self, r: services::TapeRequest) {
+        match r {
+            services::TapeRequest::Start => {
+                let info = self.radio.info();
+                if info.phase != services::RadioPhase::Playing {
+                    return;
+                }
+                let when = self.clock_valid.then_some(orpheus_rec::name::Stamp {
+                    year: self.clock.year,
+                    month: self.clock.month,
+                    day: self.clock.day,
+                    hour: self.clock.hour,
+                    minute: self.clock.minute,
+                    second: self.clock.second,
+                });
+                let fs_time = orpheus_fs::DateTime {
+                    year: self.clock.year,
+                    month: self.clock.month,
+                    day: self.clock.day,
+                    hour: self.clock.hour,
+                    minute: self.clock.minute,
+                    second: self.clock.second,
+                    centis: 0,
+                };
+                self.media.volume().set_time(fs_time);
+                let cfg = orpheus_tape::Config::from_settings(self);
+                let ps = self.radio.ps().to_string();
+                self.tape.start(cfg, &mut self.media, when, info.khz, &ps);
+            }
+            services::TapeRequest::Stop => self.tape.stop(),
+            services::TapeRequest::Pause(on) => self.tape.pause(on),
+        }
+        self.tape_events();
+    }
+
+    fn tape_song(&self) -> &str {
+        &self.tape.song
+    }
+
+    fn tape_note_song(&self) -> &str {
+        &self.tape.note_song
     }
 }
 
@@ -996,6 +1056,13 @@ impl Host for HostServices {
                 };
             }
             "recstall" => self.rec.stall_until = self.now_ms + v.parse::<u64>()?,
+            // UI-5e: the scripted station on 101.90 MHz (RT+ and a
+            // programme of songs and talk), and a card that stalls.
+            "tapestation" => {
+                self.tape.scripted = v == "on";
+                self.tape.script(&mut self.radio.chip);
+            }
+            "tapestall" => self.tape.stall_until = self.now_ms + v.parse::<u64>()?,
             // Settings › Storage › Check card (VER-13): a file whose chain
             // is broken (`/Damaged.bin`, its first cluster's link freed).
             "cardbad" => self.media.damage_a_file(),
@@ -1374,14 +1441,16 @@ impl Host for HostServices {
         self.radio.advance(ms);
         self.radio_events();
         self.auth.advance(ms);
-        // Recording from the radio: the radio stopped, the recording ends
-        // (its file saved).
-        if self.rec.phase.is_recording()
-            && rec_settings(self).source == services::RecSource::Fm
+        // The radio's tape: the radio stopped (music, the Recorder, a
+        // USB personality), the tape stops with what is finished.
+        if matches!(self.tape.phase, services::TapePhase::Recording | services::TapePhase::Paused)
             && !self.radio.info().phase.is_on()
         {
-            self.rec.stop(orpheus_rec::session::StopReason::User, &mut self.media);
+            self.tape.stop();
         }
+        let lib = self.media.library_now();
+        self.tape.advance(ms, &mut self.media, &mut self.radio, lib);
+        self.tape_events();
         self.rec.advance(ms, &mut self.media);
         self.rec_events();
         self.drive.advance(ms, &mut self.media);
@@ -1620,6 +1689,12 @@ impl HostServices {
                 kind: services::other::USB_DRIVE,
                 value: services::drive_event::STATE,
             }));
+        }
+    }
+
+    fn tape_events(&mut self) {
+        for v in std::mem::take(&mut self.tape.events) {
+            self.events.push(Event::Service(ServiceEvent::Other { kind: services::other::RADIO, value: v }));
         }
     }
 

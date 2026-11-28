@@ -35,7 +35,7 @@
 //! not plain literals (resident `.rodata.str1.1`).
 
 use core::mem::MaybeUninit;
-use core::sync::atomic::{AtomicU8, Ordering};
+use core::sync::atomic::{AtomicPtr, AtomicU8, Ordering};
 
 use atj2157_hal::dac;
 use atj2157_hal::i2c_soft::SoftI2c;
@@ -131,6 +131,60 @@ pub fn with<R>(f: impl FnOnce(&mut Radio) -> R) -> R {
 
 fn now_ms() -> u64 {
     Instant::now().as_millis()
+}
+
+/// What the radio's tape (UI-5e) needs of the radio. The tape runs in the
+/// card task, on the RT executor, which may not call [`with`] (it could
+/// preempt this task inside it): this task copies it to where the tape
+/// asks ([`TAPE_VIEW`], a place in the tape's arena) after every poll,
+/// under a critical section, as the tape reads it.
+#[derive(Clone, Copy)]
+pub struct TapeView {
+    pub khz: u32,
+    /// Playing (or seeking): the tape goes on.
+    pub on: bool,
+    pub item: orpheus_fm::item::Item,
+    pub ps: [u8; 8],
+    pub ps_len: u8,
+    pub pty: u8,
+}
+
+impl TapeView {
+    #[must_use]
+    pub const fn new(khz: u32) -> TapeView {
+        TapeView { khz, on: true, item: orpheus_fm::item::Item::new(), ps: [0; 8], ps_len: 0, pty: 0 }
+    }
+}
+
+/// Where the tape wants [`TapeView`] (null: no tape). Set and cleared by
+/// the tape under a critical section.
+pub static TAPE_VIEW: AtomicPtr<TapeView> = AtomicPtr::new(core::ptr::null_mut());
+
+/// Copy the radio's state for the tape, if one runs.
+#[inline(never)]
+fn publish_tape() {
+    critical_section::with(|_| {
+        let p = TAPE_VIEW.load(Ordering::Relaxed);
+        if p.is_null() {
+            return;
+        }
+        with(|r| {
+            let i = r.info();
+            let rds = r.rds();
+            let mut v = TapeView::new(i.khz);
+            v.on = matches!(i.phase, Phase::Playing | Phase::Seeking);
+            v.item = *rds.item();
+            for (o, &c) in v.ps.iter_mut().zip(rds.ps()) {
+                *o = c;
+                v.ps_len += 1;
+            }
+            v.pty = rds.pty();
+            // SAFETY: the tape's place for it (aligned, in its arena),
+            // valid while the pointer is set; the tape clears it under
+            // this same critical section before the arena is reused.
+            unsafe { p.write(v) };
+        });
+    });
 }
 
 /// Ask the radio for something (main executor only).
@@ -344,6 +398,7 @@ pub async fn fm() {
             _ => {}
         }
         let next = if hold { Some(now + 20) } else { with(|r| r.poll(&mut port, now)) };
+        publish_tape();
         // A developer command's reply once its operation is done.
         let pending = report_of(REPORT.load(Ordering::Relaxed));
         if let Some(rep) = pending {

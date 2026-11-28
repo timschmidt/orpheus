@@ -670,6 +670,7 @@ dependencies = [
  "orpheus-settings",
  "orpheus-steps",
  "orpheus-synth",
+ "orpheus-tape",
  "orpheus-tts",
  "orpheus-ui",
  "orpheus-update",
@@ -1078,6 +1079,17 @@ dependencies = [
  "bytemuck",
  "orpheus-dsp",
  "orpheus-power",
+]
+
+[[package]]
+name = "orpheus-tape"
+version = "0.1.0"
+dependencies = [
+ "orpheus-apps",
+ "orpheus-fs",
+ "orpheus-library",
+ "orpheus-player",
+ "orpheus-rec",
 ]
 
 [[package]]

@@ -634,6 +634,23 @@ impl Media {
     pub fn delete(&mut self, f: FileRef) -> bool {
         let Some(path) = self.file_paths.get(&f).cloned() else { return false };
         let ok = block_on(self.vol.as_mut().expect("mounted").remove(&path)).is_ok();
+        if ok && path.starts_with("/Recordings") {
+            // The library's journal (04 §6.4, UI-5e): gone before any
+            // rescan, as the firmware's delete records it.
+            let name = path.rsplit('/').next().unwrap_or("");
+            let mut b = [0u8; orpheus_library::journal::FIXED];
+            let row = orpheus_library::journal::Row::remove(
+                orpheus_fs::Locator { dir: f.dir, index: f.index },
+                orpheus_library::journal::name_hash(name),
+            );
+            let n = row.encode(&mut b);
+            let vol = self.vol.as_mut().expect("mounted");
+            if let Ok(mut j) = block_on(vol.open(orpheus_library::journal::PATH, OpenMode::Create)) {
+                j.set_position(j.size());
+                let _ = block_on(vol.write(&mut j, &b[..n]));
+                let _ = block_on(vol.close(j));
+            }
+        }
         if ok {
             self.log.push(format!("deleted {path}"));
             let (dir, filter) = (self.listing.dir, self.filter);
@@ -1320,6 +1337,22 @@ impl Media {
             if self.lib.is_none() {
                 self.library = LibraryState::Missing;
             }
+        }
+    }
+
+    /// The open library (UI-5e: the tape's duplicate check).
+    #[must_use]
+    pub fn library_now(&self) -> Option<orpheus_library::Library> {
+        self.lib.as_ref().map(SimLib::library)
+    }
+
+    /// The library updated after the player saved files (a tape): the
+    /// next scan, as the firmware's update after a tape.
+    pub fn library_update(&mut self) {
+        if self.library == LibraryState::Ready
+            && let Some(l) = SimLib::rebuild(self.vol.as_mut().expect("mounted"))
+        {
+            self.lib = Some(l);
         }
     }
 

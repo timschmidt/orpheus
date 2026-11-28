@@ -126,6 +126,7 @@ then passed with it).
 | FM-2: radio text kept the 2A text's characters 32–63 after a 2B text with the same A/B flag | 11-28 | FM-2 | `orpheus-fm` `rds::tests::regress_rt_version_change_kept_the_old_tail` | new, R |
 | PG-3: MIDI under Home's title marquee 3,710 line loads/s instead of 3,280 (rodata faults 1,395/s, was 663) — `FontId::font`'s switch table and the `Font`s it points to first fit into two groups at the same offset (one physical line), loaded in turn for every glyph (found on PG-3's own opt-level change, before it merged) | 11-28 | PG-3 | `xtask` `pagelink::tests::regress_font_and_its_pointer_table_on_one_line_of_two_groups`; on the player `/MIDI` from Home: 3,131–3,384 loads/s | new, R |
 | PG-3: the card reader's write 37 → 71 line loads/MiB, read 68 → 83 (−5 to −8 % MB/s) — the card write's busy waits (`pace`, `wait_us_gently`, out of line at opt-level "z") at the end of `games-io` on `serve_one`'s physical lines 17–19; the data phases' future drops on the USB task's lines (found on PG-3's own change, before it merged) | 11-28 | PG-3 | `hot.toml` order (games-io, usb-msc); on the player `dev msc-bench --check` (28 / 32 / 21 loads per MiB, 14.0 / 7.8 / 14.2 MB/s) | device |
+| UI-5e: the fake tuner sent a RadioText of 4n characters without the segment holding its end mark ("The Pines - Dreamers", 20 characters, never ended: the scripted station named no song) | 11-28 | UI-5e | `orpheus-fm` `radio::tests::regress_fake_rt_of_4n_characters_sends_its_end_mark` | new, R |
 
 ## Test-infrastructure fixes (no `regress_` test needed)
 

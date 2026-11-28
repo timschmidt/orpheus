@@ -35,6 +35,7 @@ orpheus-hid = { path = "../../crates/orpheus-hid" }
 orpheus-otp = { path = "../../crates/orpheus-otp" }
 orpheus-update = { path = "../../crates/orpheus-update" }
 orpheus-rec = { path = "../../crates/orpheus-rec" }
+orpheus-tape = { path = "../../crates/orpheus-tape" }
 orpheus-synth = { path = "../../crates/orpheus-synth", default-features = false }
 orpheus-midi = { path = "../../crates/orpheus-midi", default-features = false }
 bytemuck = { version = "1.25", default-features = false, features = ["derive", "min_const_generics"] }

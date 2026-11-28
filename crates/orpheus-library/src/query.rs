@@ -8,8 +8,9 @@ use orpheus_player::TrackRef;
 
 use crate::build::SLOTS;
 use crate::format::{
-    GRP_ROW, HEADER, Header, Kind, LETTER_RUN, SECTIONS, Sec, StrRef, TRK_ROW, grp, rd16, rd32, trk,
+    GRP_ROW, HEADER, Header, KEY_ROW, Kind, LETTER_RUN, SECTIONS, Sec, StrRef, TRK_ROW, grp, rd16, rd32, trk,
 };
+use crate::journal;
 
 /// A library search by locator in progress ([`Library::find_begin`]).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -996,5 +997,157 @@ impl Library {
             }
         }
         Ok(true)
+    }
+}
+
+/// A song [`find_song`] found on the card.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub struct Song {
+    pub loc: Locator,
+    pub name_hash: u32,
+    /// [`crate::flags`]: [`crate::flags::PARTIAL`] for an incomplete radio
+    /// recording.
+    pub flags: u8,
+    /// Its track number (a tape's song keeps its place when replaced).
+    pub track: u16,
+    /// Its row in the library's track table (`None`: from the journal).
+    pub id: Option<u32>,
+}
+
+impl Song {
+    /// An incomplete radio recording.
+    #[must_use]
+    pub fn partial(&self) -> bool {
+        self.flags & crate::flags::PARTIAL != 0
+    }
+}
+
+/// Candidates kept while reading (the same song on a few albums).
+const CANDIDATES: usize = 4;
+
+#[derive(Default)]
+struct Found {
+    n: usize,
+    c: [Option<Song>; CANDIDATES],
+}
+
+impl Found {
+    fn add(&mut self, s: Song) {
+        if let Some(i) = self.c.iter().position(|c| c.is_some_and(|c| c.loc == s.loc)) {
+            self.c[i] = Some(s);
+        } else if self.n < CANDIDATES {
+            self.c[self.n] = Some(s);
+            self.n += 1;
+        }
+    }
+
+    fn remove(&mut self, loc: Locator, name_hash: u32) {
+        for c in &mut self.c {
+            if c.is_some_and(|s| s.loc == loc && s.name_hash == name_hash) {
+                *c = None;
+            }
+        }
+    }
+
+    /// A complete copy first, else an incomplete one.
+    fn best(&self) -> Option<Song> {
+        let all = self.c.iter().flatten();
+        all.clone().find(|s| !s.partial()).or_else(|| all.clone().next()).copied()
+    }
+}
+
+/// The canonical song index (04 §6.4, owner 2026-11-28): is the song
+/// `artist` – `title` on the card? Normalised as [`crate::song`] says,
+/// looked up in the library's `SONGKEY` order (a binary search, then the
+/// rows with the same key confirmed against the track's own names) and in
+/// the additions journal ([`crate::journal`]: songs the player saved since
+/// the last scan, and the removals that cancel a library row). A
+/// complete copy is preferred to an incomplete radio recording. Without a
+/// library (`None`: none built yet) only the journal answers.
+pub fn find_song<S: Storage>(
+    lib: Option<&Library>,
+    store: &mut S,
+    artist: &str,
+    title: &str,
+) -> Result<Option<Song>, Error<S::Error>> {
+    if crate::song::is_empty(title) {
+        return Ok(None);
+    }
+    let key = crate::song::key(artist, title);
+    let mut found = Found::default();
+    if let Some(l) = lib {
+        l.songs_with_key(store, key, artist, title, &mut found)?;
+    }
+    journal::for_each(store, |r, [a, t, _]| {
+        match r.op {
+            journal::Op::Add => {
+                if r.key == key && crate::song::same(a, t, artist, title) {
+                    found.add(Song {
+                        loc: r.loc,
+                        name_hash: r.name_hash,
+                        flags: r.flags,
+                        track: r.track,
+                        id: None,
+                    });
+                }
+            }
+            journal::Op::Remove => found.remove(r.loc, r.name_hash),
+        }
+        true
+    })?;
+    Ok(found.best())
+}
+
+impl Library {
+    /// Rows of `SONGKEY` (0 in a library without one).
+    fn key_rows(&self) -> u32 {
+        self.rows_in(Sec::SongKey, KEY_ROW)
+    }
+
+    fn songs_with_key<S: Storage>(
+        &self,
+        store: &mut S,
+        key: u64,
+        artist: &str,
+        title: &str,
+        found: &mut Found,
+    ) -> Result<(), Error<S::Error>> {
+        let mut b = [0u8; KEY_ROW];
+        let key_at = |store: &mut S, i: u32, b: &mut [u8; KEY_ROW]| -> Result<u64, Error<S::Error>> {
+            self.read(store, Sec::SongKey, at(i, KEY_ROW), b)?;
+            Ok(u64::from_be_bytes([b[0], b[1], b[2], b[3], b[4], b[5], b[6], b[7]]))
+        };
+        let (mut lo, mut hi) = (0u32, self.key_rows());
+        while lo < hi {
+            let mid = lo + (hi - lo) / 2;
+            if key_at(store, mid, &mut b)? < key {
+                lo = mid + 1;
+            } else {
+                hi = mid;
+            }
+        }
+        let mut sa = [0u8; 128];
+        let mut st = [0u8; 128];
+        let mut i = lo;
+        // A few rows with the key at most (the same song on a few albums).
+        while i < self.key_rows() && i < lo + 16 {
+            if key_at(store, i, &mut b)? != key {
+                break;
+            }
+            i += 1;
+            let be = |o: usize| u32::from_be_bytes([b[o], b[o + 1], b[o + 2], b[o + 3]]);
+            let loc = Locator { dir: be(8), index: be(12) };
+            let Some(id) = self.find(store, loc)? else { continue };
+            let t = self.track(store, id)?;
+            let name = if t.artist.is_none() { t.album_artist } else { t.artist };
+            let a = self.text(store, name, &mut sa)?;
+            let tt = self.text(store, t.title, &mut st)?;
+            if !crate::song::same(a, tt, artist, title) {
+                continue;
+            }
+            let loc = Locator { dir: t.r.dir, index: t.r.index };
+            found.add(Song { loc, name_hash: t.r.name_hash, flags: t.flags, track: t.track, id: Some(id) });
+        }
+        Ok(())
     }
 }

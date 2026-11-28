@@ -36,6 +36,8 @@ orpheus-otp = { path = "../crates/orpheus-otp" }
 orpheus-hid = { path = "../crates/orpheus-hid" }
 embassy-futures = "0.1"
 orpheus-rec = { path = "../crates/orpheus-rec" }
+# The radio's tape (UI-5e): the same live side and card side as the firmware's.
+orpheus-tape = { path = "../crates/orpheus-tape" }
 orpheus-usb = { path = "../crates/orpheus-usb" }
 orpheus-update = { path = "../crates/orpheus-update", features = ["std"] }
 orpheus-proto = { path = "../crates/orpheus-proto" }
