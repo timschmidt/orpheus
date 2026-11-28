@@ -784,8 +784,8 @@ values = ["Europe", "United States", "World", "Japan", "Wide"]
 default = 0
 contexts = ["Radio", "Settings.Radio", "radio-tuner"]
 unaffected = ["@screens", "@services", "audio"]
-oracle = "Radio tuner (service): the band and channel step written to the tuner (register writes) and where tuning wraps; Radio: the frequency scale."
-tests = ["sim/tests/settings_matrix.rs::matrix::s0701", "sim/tests/radio.rs::prev_next_step_and_wrap_per_region", "sim/web/src/audio.rs::tests::settings_effects::nothing_else_reaches_the_chain"]
+oracle = "Radio tuner (service): the band and channel step written to the tuner (register writes) and where tuning wraps; the programme type's name (RBDS table in the United States, RDS elsewhere; FM-2), nothing else of the RDS decoding; Radio: the frequency scale."
+tests = ["sim/tests/settings_matrix.rs::matrix::s0701", "sim/tests/radio.rs::prev_next_step_and_wrap_per_region", "crates/orpheus-fm/src/radio.rs::tests::pty_name_follows_region", "sim/web/src/audio.rs::tests::settings_effects::nothing_else_reaches_the_chain"]
 cover = { "@screens" = ["sim/tests/settings_matrix.rs::matrix::s0701"], "@services" = ["sim/tests/settings_matrix.rs::matrix::s0701"], "audio" = ["sim/web/src/audio.rs::tests::settings_effects::nothing_else_reaches_the_chain"] }
 
 [[setting]]

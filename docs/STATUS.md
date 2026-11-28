@@ -90,6 +90,7 @@ of every session. Newest entries first in §3.
 | VER-3 | **done (host)** | Adversarial-input suites in 27 crates (`tests/adversarial.rs`, shared helper `tests/adversarial.rs`; 99 tests, 24 `proptest` properties with fixed seeds, failures recorded in `tests/regress/proptest/`); 3 bugs fixed (F-GAME-1, F-SET-3, F-SET-4); inventory and what is not covered: `docs/verification/baseline-2026-11.md` §9 (session entry 2026-11-27 "VER-3") |
 | VER-4 (settings store keys) | **done, on the player** (store mounts on every boot since the 2026-11-26 read-race fix; owner's settings intact) | Store index 128 → 192 keys at 4 B a slot (was 8), same NOR format both ways (fixture from the old code, byte-equal images); cache write marks unlimited; 131 keys in use with every app (61 free), firmware 129; sector ceiling ≈ 209 settings keys (256 cannot fit one sector); .bss −1,248 B, stack margin 5,664 B; compaction no longer re-blesses a rotted value (session entry 2026-11-26 "VER-4: settings store index") |
 | UI-NP | **done (host + simulator + firmware built), not yet on the player** (2026-11-28) | Now Playing (owner 2026-11-28): the file's type and properties (codec + queue place, sample rate, bit depth, bit rate) right of the art; "Artist – Title" on one full-width line above the progress bar, a marquee when too wide (still, with "…", under reduced motion); album no longer on the normal-size Standard view. 12 new and 24 changed goldens; code window 10 B free |
+| FM-2 | **done (host + firmware built), not yet on the player** (2026-11-28) | `orpheus-fm`: RadioText Plus (3A, ODA `0x4BD7`, tags in any carrier group; title, artist, album, band; item toggle and running), stable radio text (every character confirmed since the last change), RadioText patterns with slogan learning (8 texts per station), PTY with RDS/RBDS names by Region; `fm status` line `item rtp= pty= item= src= running= title= artist= album= stable= slogans=`; `Rds` 112 → 256 B, the UI's radio text moved to SRAM0; fuzz target `fm_groups`; user check 41 (which stations send RT+) |
 
 ## 3. Session log
 
@@ -227,6 +228,99 @@ left/right, since the FIFO setting changes how samples enter the DAC)
 and 39 (speech alone and over music). Open: the joins over music
 (TTS-3b); why the mismatched width overflows (not needed for the fix);
 the vendor's `DAC_BIAS` A/B (U-AUD-17) if any hiss remains.
+### 2026-11-28 — FM-2: the song on air from RDS — RadioText Plus, RadioText patterns, slogans, PTY (worker, no hardware)
+
+Brief: FM-2 (05 §7.3.1, 08 M7; the radio mixtapes requirement): what RDS
+gives UI-5e to split and name songs. Host only; no player, no `xtask dev`.
+
+**Built** (05 §7.3.1 "As built (FM-2)" has the details UI-5e relies on):
+
+* `orpheus_fm::rds`: **RT+** — group 3A with AID `0x4BD7` gives the
+  carrier group (11A, 12A, … any but 0A/0B/2A/2B/3A/4A); its groups' item
+  toggle (a new item: new generation at once, names empty), running bit
+  and two tags; title (1), album (2), artist (4), band (9) kept; a tag
+  taken when it arrives twice; names cut only from a **stable** text
+  (every character received twice alike since the last change: a changed
+  character, a moved end mark, the A/B flag, the 2A/2B version, a toggle,
+  a changed tag restart the count) and only as whole words; merged into
+  the item (album later keeps title/artist); after a toggle, the old
+  song's names are not taken until the text changed. **PTY** from every
+  group's block B (`changed::PTY`); `Radio::pty_name()` by Region (RBDS
+  for the United States). New builders `group_2b`, `group_3a`,
+  `group_rtplus` for fakes and tests; the fake tuner's stations carry PTY
+  codes (no RT+ yet: UI-5e's scripted station).
+* `orpheus_fm::item`: `Item` (stable copy of the names, 64 B together;
+  generation, running, source), `parse` (dash, en/em dash, "--", "by",
+  lead-ins stripped, "Next:"/"News:"/phone/URL rejected, " | " and " // "
+  cut) and `Patterns` (slogan learning: a known song-like text seen again
+  after two other new song texts is the station's own; known texts never
+  take over except the item before a one-off interruption).
+* `orpheus_fm::pty`: the RDS and RBDS tables.
+* Firmware: `fm status` prints the item line; the pattern and RT+ name
+  work is cold code (`resident.toml`: `orpheus_fm::item::*`, `Rds::resolve`,
+  `Rds::offer`; a few times a minute from the radio task); the UI's
+  `RadioText` (155 B) moved from SRAM3 to SRAM0 `.bss` because SRAM3's
+  shared window was full (2,044/2,044 B measured): `Radio` 360 → 504 B in
+  its old 520 B block (asserted), the window now 2,028/2,044 B.
+
+**Bugs found in the existing decoder** (each with a `regress_` test that
+fails without its fix, checked by reverting): a station that does not
+flip A/B showed a longer new text cut at the old text's end mark
+(`regress_rt_end_mark_kept_after_text_grew`); a 2B text after a 2A text
+with the same flag kept the 2A text's tail
+(`regress_rt_version_change_kept_the_old_tail`). Also found while
+testing the new code, fixed before it landed: a late tag of the song cut
+"st hit" out of the slogan "best hits" (tags must cut whole words). A
+new station now also reports `changed::ITEM`.
+
+**Numbers** (`cargo xtask build`): resident 61,220 B (+56 B: merged
+16/32-byte constants, resident by rule; budget 61,440), `.bss` 146,868 B
+(+160 B, the radio text), code window 128/128 with **370 B free** (was
+1,218 B: the RT+ group, the text confirmation and the settle step stay
+warm, +850 B), rodata **64/64** (was 63/64: +4.5 KB cold code, 32 cold
+pages), stack margin 4,268 B unchanged (usable 17,920 B) — but
+`__stack_bottom` is now **32 B** below the next 256 B step (was 248 B):
+the next package to add more than 32 B of `.bss` loses 256 B of stack and
+fails the 4,096 B budget unless it cuts something. `Rds` 112 → 256 B
+(`Item` 70, `Patterns` 42, RT+ tags 16, confirmations 8); the size
+assertion's reason updated. Not measured: any rate on air (no player).
+
+**Tests**: `orpheus-fm` 56 unit (+11), `tests/item.rs` 14 (RT+ title and
+artist, tags before text and partial text, toggle with and without an A/B
+flip, toggle without new text, slogan text with dummy and late tags,
+running bit and talk, album and band merged, lost groups and a corrupted
+character, station change, 64-character and 2B texts, charset, a pattern
+station learning its slogan, PTY), adversarial +4 (hostile RT+ tags at
+every start/length, any group bytes and any RadioText by proptest, the
+`fm_groups` seeds swept); new fuzz target `crates/orpheus-fm/fuzz`
+`fm_groups` (oracles in its `src/lib.rs`; seeds from
+`tests/fuzz_corpus.rs`, also in `xtask test fuzz-seeds`), cargo-fuzz (nightly-2026-11-05) 10 min on an intermediate build
+(935,634 runs) and 6 min on the final one (509,250 runs): no finding;
+the corpus minimised to 513 inputs (2.1 MB, ≤ 4 KB each) plus 3 seeds
+in `tests/fuzz-corpus/fm_groups/`, replayed by every `cargo test`;
+the Region differential test `radio::tests::pty_name_follows_region`
+added to `effects.toml` 0x0701.
+
+**Gate** (host only): `cargo fmt --all --check` (root and fw), `cargo
+clippy --workspace --all-targets -- -D warnings`, fw `cargo clippy
+--workspace --release -- -D warnings` (also `-p firmware
+--no-default-features`), `cargo test --workspace` **2,360 passed, 0
+failed, 14 ignored**, `cargo xtask settings-matrix --check` (184
+settings, 0 errors), `cargo xtask build`, `check-resident` (ok, 64
+sections from 21 roots), `size --check`, `stack --check` (margin
+4,268 B), `cargo xtask test pagelink` passed. **Not run**: `xtask dev`
+anything (host-only package), `xtask brand --check`, `xtask site --check`.
+
+**For the lead / UI-5e**: user check 41 (which local stations send RT+;
+the lead reads `fm status`). Open: RT+ on the RDA5807's RDS (block C/D
+have no error flags here: the two-receptions rule is what protects the
+names; how fast names arrive on air is unmeasured); eRT and RT+ for eRT
+(AID `0x4BD8`) not decoded; the pattern heuristics are English/ASCII
+first (a few German/French lead-ins); without RT+, tuning in during a
+song-like slogan leaves the first song named by the slogan (05 §7.3.1;
+`item::tests::slogan_first_names_the_first_song`); the station name (PS)
+was not used as a slogan hint because of stations that scroll text
+through PS.
 
 ### 2026-11-28 — TTS-3b / AQ-0: continuous speech; the clicks were underruns the governor caused (worker, player)
 

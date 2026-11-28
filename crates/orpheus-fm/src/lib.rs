@@ -13,7 +13,11 @@
 //!   hardware seek, volume, mute, mono, standby, status read).
 //! * [`region`]: bands, channel spacing, de-emphasis per region and the
 //!   channel arithmetic.
-//! * [`rds`]: RDS group decoding (programme service name, radio text).
+//! * [`rds`]: RDS group decoding (programme service name, radio text,
+//!   clock time, programme type, RadioText Plus).
+//! * [`item`]: the item on air (title, artist) from RT+ or from RadioText
+//!   patterns with slogan learning (FM-2).
+//! * [`pty`]: programme type names (RDS and RBDS tables).
 //! * [`radio`]: the radio service as a time-driven state machine (start,
 //!   tune, seek with wrap, auto-scan, volume ramps, stop), used by the
 //!   firmware task and by the simulator.
@@ -34,7 +38,9 @@ extern crate std;
 pub mod chip;
 #[cfg(any(test, feature = "fake"))]
 pub mod fake;
+pub mod item;
 pub mod presets;
+pub mod pty;
 pub mod radio;
 pub mod rds;
 pub mod region;

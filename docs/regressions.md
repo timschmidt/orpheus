@@ -122,6 +122,8 @@ then passed with it).
 | TTS-3b: the default image did not link again ("need 33 groups of 16 KiB (20 + 13)") for one 1,112 B cold section while four constants' groups had 1.9–3.9 KB free (only the emptiest was shared) | 11-28 | TTS-3b | `xtask` `pagelink::tests::regress_cold_code_needed_a_group_with_room_in_several` | new |
 | AQ-0b: ticks ≈ 10 a second in a tone and in music, none in silence, `underruns=0` — the DAC FIFO's DMA width (32-bit) did not match the channel's 16-bit writes; the FIFO overflowed, ≈ 43 frames a second dropped | 11-28 | AQ-0b | `atj2157-pac` `dac::tests::regress_dac_fifo_dma_width_did_not_match_the_channel`; on the player journey `dac_pace` (`dac rate` 44,090–44,109 Hz; 44,142 before) | new, R |
 | AQ-0b: speech alone "too choppy to discern words" with `late=0` — the card task silenced the rest of the PCM half the DMA was playing (≈ 58 % of the speech) | 11-28 | AQ-0b | `orpheus-audio` `pcm::tests::regress_speech_alone_cleared_the_half_being_played`; on the player journey `speech_tap` (`tapok=1`: played = written, CRC) | new, R |
+| FM-2: radio text cut at an old end mark — a station that does not flip A/B replaced a text with an end mark by a longer one without (padded to 64): the old mark stayed, the new text showed cut at the old length | 11-28 | FM-2 | `orpheus-fm` `rds::tests::regress_rt_end_mark_kept_after_text_grew` | new, R |
+| FM-2: radio text kept the 2A text's characters 32–63 after a 2B text with the same A/B flag | 11-28 | FM-2 | `orpheus-fm` `rds::tests::regress_rt_version_change_kept_the_old_tail` | new, R |
 
 ## Test-infrastructure fixes (no `regress_` test needed)
 

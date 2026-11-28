@@ -4,15 +4,115 @@
 //! sequence keeps the service name and radio text within their lengths
 //! and the clock plausible; text converts to UTF-8 into any buffer whole
 //! characters only; a preset list of any bytes loads only plausible
-//! entries.
+//! entries. The item on air (FM-2): hostile RT+ tags (past the text, over
+//! each other, toggling every group), any RadioText through the pattern
+//! parser, and the fuzz target's seeds swept through its body
+//! (`fuzz/src/lib.rs`, whose oracles hold here too).
 
 #[path = "../../../tests/adversarial.rs"]
 mod adversarial;
+#[path = "../fuzz/src/lib.rs"]
+#[allow(dead_code)]
+mod bodies;
 
-use adversarial::config;
+use adversarial::{config, seeds, sweep};
+use orpheus_fm::item::{ITEM_LEN, Item, Patterns, parse};
 use orpheus_fm::presets::{BYTES, MAX, NAME, Presets};
-use orpheus_fm::rds::{PS_LEN, RT_LEN, Rds, group_0a, group_2a, group_4a, to_utf8};
+use orpheus_fm::rds::{PS_LEN, RT_LEN, Rds, group_0a, group_2a, group_3a, group_4a, group_rtplus, to_utf8};
 use proptest::prelude::*;
+
+/// Head bytes swept for `fm_groups` (seven records).
+const HEAD_FM_GROUPS: usize = 63;
+
+#[test]
+fn fm_groups_seeds_swept() {
+    for (name, s) in seeds("fm_groups") {
+        eprintln!("{name}");
+        sweep(&s, 0, HEAD_FM_GROUPS, bodies::fm_groups);
+    }
+}
+
+fn item_len(i: &Item) -> usize {
+    i.title().len() + i.artist().len() + i.album().len() + i.band().len()
+}
+
+/// RT+ tags at every start and length (past the end, overlapping, the
+/// whole text), toggling and not, over a 64-character text and a short
+/// one: the names stay inside the text and within the item's room.
+#[test]
+fn hostile_rtplus_tags() {
+    let mut long = [b'w'; RT_LEN];
+    for i in (0..RT_LEN).step_by(5) {
+        long[i] = b' ';
+    }
+    let mut short = [b' '; RT_LEN];
+    short[..3].copy_from_slice(b"a b");
+    short[3] = 0x0D;
+    for (k, text) in [long, short].iter().enumerate() {
+        let mut r = Rds::new();
+        r.feed(group_3a(7, 22), 0, 0);
+        let mut n = 0u32;
+        for start in (0..64u8).step_by(3) {
+            for len in [1u8, 2, 5, 31, 32, 33, 63, 64] {
+                for ct in [1u8, 2, 4, 9, 0, 63] {
+                    n += 1;
+                    let toggle = n % 7 == 0;
+                    for _ in 0..2 {
+                        r.feed(
+                            group_rtplus(
+                                7,
+                                22,
+                                toggle,
+                                n % 3 != 0,
+                                (ct, start, len),
+                                (4, start / 2, len / 2),
+                            ),
+                            0,
+                            0,
+                        );
+                        r.feed(group_0a(7, (n % 4) as u8, b"X       "), 0, 0);
+                    }
+                    for seg in 0..16 {
+                        r.feed(group_2a(7, seg, false, text), 0, 0);
+                    }
+                    let it = r.item();
+                    assert!(item_len(it) <= ITEM_LEN, "text {k}");
+                    let shown = r.rt();
+                    for f in [it.title(), it.artist(), it.album(), it.band()] {
+                        assert!(f.is_empty() || shown.windows(f.len()).any(|w| w == f), "text {k}: {f:?}");
+                    }
+                }
+            }
+        }
+    }
+}
+
+proptest! {
+    #![proptest_config(config("fm-item", 256))]
+
+    /// Any bytes through the fuzz body (its oracles).
+    #[test]
+    fn any_group_bytes(data in prop::collection::vec(any::<u8>(), 0..2000)) {
+        bodies::fm_groups(&data);
+    }
+
+    /// Any RadioText: the parser's ranges lie inside it and are not empty;
+    /// the patterns keep their bounds.
+    #[test]
+    fn any_radio_text(texts in prop::collection::vec(prop::collection::vec(any::<u8>(), 0..70), 1..40)) {
+        let mut pat = Patterns::new();
+        let mut item = Item::new();
+        for t in &texts {
+            if let Some(p) = parse(t) {
+                prop_assert!(p.artist.start < p.artist.end && p.artist.end <= t.len());
+                prop_assert!(p.title.start < p.title.end && p.title.end <= t.len());
+            }
+            pat.on_text(t, &mut item);
+            prop_assert!(item_len(&item) <= ITEM_LEN);
+            prop_assert!(pat.slogans() <= 8);
+        }
+    }
+}
 
 fn check(r: &Rds) {
     assert!(r.ps().len() <= PS_LEN);
