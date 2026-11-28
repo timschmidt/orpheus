@@ -172,6 +172,8 @@ const FUTURES: usize = RUN + CAPTURE + LOOP + LEAF;
 struct Slot {
     p: *mut u8,
     len: usize,
+    /// Its index in [`PEAK`].
+    no: usize,
 }
 
 /// Write the future where it lives (a function of its own: the future is
@@ -193,15 +195,31 @@ fn poll_at<F: core::future::Future>(
     unsafe { core::pin::Pin::new_unchecked(&mut *p) }.poll(cx)
 }
 
-/// Run the future `make` builds inside `slot`; `None` (and a reply) if it
-/// does not fit.
-async fn in_slot<F: core::future::Future>(slot: Slot, make: impl FnOnce() -> F) -> Option<F::Output> {
+/// The largest future each slot has held this tape (`run`, capture, card
+/// loop, leaf), logged when the tape ends.
+static PEAK: [core::sync::atomic::AtomicU32; 4] = [const { core::sync::atomic::AtomicU32::new(0) }; 4];
+
+/// Run the future `make` builds inside `slot`; `None` (and a log line) if
+/// it does not fit.
+async fn in_slot<F: core::future::Future>(
+    slot: Slot,
+    what: &'static str,
+    make: impl FnOnce() -> F,
+) -> Option<F::Output> {
     let off = slot.p.align_offset(core::mem::align_of::<F>());
     let size = core::mem::size_of::<F>();
+    if let Some(p) = PEAK.get(slot.no) {
+        p.fetch_max(size as u32, core::sync::atomic::Ordering::Relaxed);
+    }
     if off + size > slot.len {
-        reply(|w| {
-            w.s(t!(b"tape: a future does not fit its slot (")).u(size as u64).s(t!(b" B)"));
-        });
+        let mut l = atj2157_hal::log::LineBuf::new();
+        l.push_str("tape: future ")
+            .push_str(what)
+            .push_str(" ")
+            .push_u32(size as u32)
+            .push_str(" B > slot ")
+            .push_u32(slot.len.saturating_sub(off) as u32);
+        l.emit();
         return None;
     }
     // SAFETY: `off` aligns the pointer for `F` and `size` bytes from it lie
@@ -230,13 +248,16 @@ pub async fn run_in_arena(
     // SAFETY: four disjoint regions of `futs`, which this call owns.
     let slots = unsafe {
         [
-            Slot { p: base, len: RUN },
-            Slot { p: base.add(RUN), len: CAPTURE },
-            Slot { p: base.add(RUN + CAPTURE), len: LOOP },
-            Slot { p: base.add(RUN + CAPTURE + LOOP), len: LEAF },
+            Slot { p: base, len: RUN, no: 0 },
+            Slot { p: base.add(RUN), len: CAPTURE, no: 1 },
+            Slot { p: base.add(RUN + CAPTURE), len: LOOP, no: 2 },
+            Slot { p: base.add(RUN + CAPTURE + LOOP), len: LEAF, no: 3 },
         ]
     };
-    if in_slot(slots[0], || run(vol, main, srv, cfg, khz, slots)).await.is_none() {
+    for p in &PEAK {
+        p.store(0, core::sync::atomic::Ordering::Relaxed);
+    }
+    if in_slot(slots[0], "run", || run(vol, main, srv, cfg, khz, slots)).await.is_none() {
         crate::rec::tape_note(TapeNote::CardError, "");
     }
 }
@@ -333,10 +354,13 @@ async fn run(
     };
     let enc: &'static mut [i16] = b.enc;
     let started =
-        in_slot(slots[3], || TCard::start_in(card_slot, vol, Deck::new(cfg, when), want, enc)).await;
+        in_slot(slots[3], "start", || TCard::start_in(card_slot, vol, Deck::new(cfg, when), want, enc)).await;
     let frames = match started {
         Some(Ok(frames)) => frames,
         Some(Err((e, _))) => {
+            let mut l = atj2157_hal::log::LineBuf::new();
+            l.push_str("tape: cannot start: ").push_str(end_name(e)).push_str(" want=").push_u32(want as u32);
+            l.emit();
             crate::rec::tape_note(if e == End::CardFull { TapeNote::CardFull } else { TapeNote::NoCard }, "");
             crate::rec::tape_end();
             reply(|w| {
@@ -364,29 +388,22 @@ async fn run(
     let wake: Signal<NoopRawMutex, ()> = Signal::new();
     let end = {
         let view = b.view.cast_const();
-        let capture =
-            in_slot(slots[1], || capture(&live, b.cap, b.stage, b.stage_len, cfg.rate, khz0, view, &wake));
-        let card_loop = in_slot(slots[2], || {
+        let capture = in_slot(slots[1], "capture", || {
+            capture(&live, b.cap, b.stage, b.stage_len, cfg.rate, khz0, view, &wake)
+        });
+        let card_loop = in_slot(slots[2], "loop", || {
             card_loop(card_slot, vol, &live, &stage, &mut cat, b.read, b.out, slots[3], &wake)
         });
         join(capture, card_loop).await.1.unwrap_or(End::CardError)
     };
-    reply(|w| {
-        w.s(t!(b"tape: ring="))
-            .u(frames)
-            .s(t!(b" frames stage="))
-            .u(b.stage_len as u64)
-            .s(t!(b" live="))
-            .u(core::mem::size_of::<Live>() as u64);
-        w.s(t!(b" card=")).u(core::mem::size_of::<Option<TCard>>() as u64);
-    });
+    log_end(end, frames, b.stage_len, live.borrow().write_errors());
     critical_section::with(|_| {
         crate::fm::TAPE_VIEW.store(core::ptr::null_mut(), core::sync::atomic::Ordering::Relaxed);
     });
     let lost = live.borrow().lost_frames();
     let saved = card_slot.as_ref().map_or(0, |c| c.deck.counts.saved);
     if let Some(card) = card_slot.as_mut() {
-        let _ = in_slot(slots[3], || card.shut(vol)).await;
+        let _ = in_slot(slots[3], "shut", || card.shut(vol)).await;
     }
     *card_slot = None;
     // SAFETY: the `Live` written above; nothing refers to it any more.
@@ -402,15 +419,45 @@ async fn run(
     // The library learns the tape (the scan merges its journal).
     crate::library::rebuild(srv);
     reply(|w| {
-        w.s(t!(b"tape ended saved=")).u(u64::from(saved)).s(t!(b" lost_frames=")).u(lost).s(t!(b" why=")).s(
-            match end {
-                End::Stopped => t!(b"stop"),
-                End::CardFull => t!(b"card-full"),
-                End::CardError => t!(b"card-error"),
-                End::TapeFull => t!(b"tape-full"),
-            },
-        );
+        w.s(t!(b"tape ended saved="))
+            .u(u64::from(saved))
+            .s(t!(b" lost_frames="))
+            .u(lost)
+            .s(t!(b" why="))
+            .s(end_name(end).as_bytes());
     });
+}
+
+fn end_name(e: End) -> &'static str {
+    match e {
+        End::Stopped => "stop",
+        End::CardFull => "card-full",
+        End::CardError => "card-error",
+        End::TapeFull => "tape-full",
+    }
+}
+
+/// The tape's end in the log: why, the ring and stage, the ring's failed
+/// writes, the largest future each slot held (`run`/capture/loop/leaf).
+#[inline(never)]
+fn log_end(end: End, frames: u64, stage: usize, write_errors: u32) {
+    let mut l = atj2157_hal::log::LineBuf::new();
+    l.push_str("tape: end ")
+        .push_str(end_name(end))
+        .push_str(" ring=")
+        .push_u32(frames as u32)
+        .push_str(" stage=")
+        .push_u32(stage as u32)
+        .push_str(" werr=")
+        .push_u32(write_errors)
+        .push_str(" fut=");
+    for (i, p) in PEAK.iter().enumerate() {
+        if i > 0 {
+            l.push_str("/");
+        }
+        l.push_u32(p.load(core::sync::atomic::Ordering::Relaxed));
+    }
+    l.emit();
 }
 
 /// The capture: each finished DMA half into the live side, the radio's
@@ -522,11 +569,11 @@ async fn card_loop(
         };
         crate::rec::tape_stats(fill, lost, card.song_bytes);
         let done = match card.work(live) {
-            Work::Ring => in_slot(leaf, || card.ring_step(vol, live, stage)).await.map(|_| ()),
-            Work::Extract => in_slot(leaf, || card.extract_step(vol, live, read, out)).await,
-            Work::Look => in_slot(leaf, || card.look_step(vol, live, cat)).await,
-            Work::Open => in_slot(leaf, || card.open_step(vol, live)).await,
-            Work::Begin => in_slot(leaf, || card.begin_step(vol, read)).await,
+            Work::Ring => in_slot(leaf, "ring", || card.ring_step(vol, live, stage)).await.map(|_| ()),
+            Work::Extract => in_slot(leaf, "extract", || card.extract_step(vol, live, read, out)).await,
+            Work::Look => in_slot(leaf, "look", || card.look_step(vol, live, cat)).await,
+            Work::Open => in_slot(leaf, "open", || card.open_step(vol, live)).await,
+            Work::Begin => in_slot(leaf, "begin", || card.begin_step(vol, read)).await,
             Work::Idle => {
                 let _ = select(wake.wait(), Timer::after_millis(50)).await;
                 Some(())
