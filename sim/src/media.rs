@@ -1323,6 +1323,22 @@ impl Media {
         }
     }
 
+    /// The open library (UI-5e: the tape's duplicate check).
+    #[must_use]
+    pub fn library_now(&self) -> Option<orpheus_library::Library> {
+        self.lib.as_ref().map(SimLib::library)
+    }
+
+    /// The library updated after the player saved files (a tape): the
+    /// next scan, as the firmware's update after a tape.
+    pub fn library_update(&mut self) {
+        if self.library == LibraryState::Ready
+            && let Some(l) = SimLib::rebuild(self.vol.as_mut().expect("mounted"))
+        {
+            self.lib = Some(l);
+        }
+    }
+
     pub fn lib_open(&mut self, list: LibList) -> LibListing {
         let l = self.lib.as_mut().map(|lib| lib.open(self.vol.as_mut().expect("mounted"), list));
         l.unwrap_or(LibListing { list, count: 0, complete: true })

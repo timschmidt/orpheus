@@ -171,6 +171,7 @@ fn media_cases(add: &mut dyn FnMut(String, String)) {
     library_cases(add);
     bluetooth_cases(add);
     radio_cases(add);
+    tape_cases(add);
     recorder_cases(add);
     steps_cases(add);
     tools_cases(add);
@@ -646,13 +647,14 @@ fn recorder_cases(add: &mut dyn FnMut(String, String)) {
     let two = format!(
         "{app} ok wait:1500 hold:ok ok wait:200 set:clock=12:45:10 ok wait:2500 hold:ok ok wait:3500"
     );
-    let list = format!("{two} menu down*8 ok wait:200 expect-screen:Recordings");
+    // The menu: Format, Quality, Automatic gain, Voice activation, Auto
+    // split, Monitor, Low-cut, Recordings… (Source left with UI-5e).
+    let list = format!("{two} menu down*7 ok wait:200 expect-screen:Recordings");
     let journeys: &[(&str, String)] = &[
         ("ready", format!("{app} wait:1500")),
         ("recording", format!("set:recsignal=tone {app} ok wait:12340")),
         ("paused", format!("{app} ok wait:5000 ok wait:600")),
         ("waiting", format!("set:0x0806=3 set:recsignal=quiet {app} ok wait:1500")),
-        ("fm", format!("set:0x0801=1 set:0x0803=2 {app} wait:1500 ok wait:3200")),
         ("clip", format!("set:0x0804=0 set:recsignal=loud {app} ok wait:1000")),
         (
             "dropped",
@@ -660,17 +662,16 @@ fn recorder_cases(add: &mut dyn FnMut(String, String)) {
         ),
         ("menu", format!("{app} menu")),
         ("menu_recording", format!("{app} ok wait:1000 menu")),
-        ("source", format!("{app} menu ok")),
-        ("format", format!("{app} menu down ok")),
-        ("quality", format!("{app} menu down*2 ok")),
-        ("vox", format!("{app} menu down*4 ok")),
+        ("format", format!("{app} menu ok")),
+        ("quality", format!("{app} menu down ok")),
+        ("vox", format!("{app} menu down*3 ok")),
         ("stop_ask", format!("{app} ok wait:2000 back")),
         ("saved", format!("{app} ok wait:2000 back ok wait:300")),
         ("gain", format!("set:0x0804=0 {app} wait:500 up up up wait:100")),
         ("list", list.clone()),
         ("list_menu", format!("{list} menu")),
         ("list_delete", format!("{list} menu down*2 ok")),
-        ("list_empty", format!("{app} menu down*8 ok wait:200")),
+        ("list_empty", format!("{app} menu down*7 ok wait:200")),
     ];
     for t in ["dark", "light"] {
         for l in ["latin", "cyrillic", "cjk"] {
@@ -794,8 +795,8 @@ fn tools_cases(add: &mut dyn FnMut(String, String)) {
 
 /// UI-5a: the Radio app over the firmware's radio service and the fake
 /// tuner (`orpheus_fm::fake`). Home grid: Radio is the third app. Menu
-/// rows off a preset: Save preset, Presets…, Auto-scan, Force mono,
-/// Region, Stop radio.
+/// rows off a preset: Save preset, Presets…, Auto-scan, Record (UI-5e),
+/// Recording settings…, Force mono, Region, Stop radio.
 fn radio_cases(add: &mut dyn FnMut(String, String)) {
     let app = "goto:Radio wait:300 expect-screen:Radio";
     let journeys: &[(&str, String)] = &[
@@ -810,7 +811,7 @@ fn radio_cases(add: &mut dyn FnMut(String, String)) {
         ("scanned", format!("set:radio=94700 {app} menu down*2 ok wait:1500")),
         ("scan_ask", format!("set:presets=demo set:radio=94700 {app} menu down*2 ok")),
         ("menu", format!("set:presets=demo set:radio=101900 {app} menu")),
-        ("region", format!("set:radio=94700 {app} menu down*4 ok")),
+        ("region", format!("set:radio=94700 {app} menu down*6 ok")),
         (
             "presets",
             format!(
@@ -903,6 +904,49 @@ fn library_cases(add: &mut dyn FnMut(String, String)) {
     for (t, l) in [("dark", "latin"), ("light", "cjk")] {
         for (name, script) in journeys {
             add(format!("library_{name}_{t}_{l}"), format!("@apps theme:{t} lang:{l} {script}"));
+        }
+    }
+}
+
+/// UI-5e: the radio's tape over the simulator's scripted station (RT+,
+/// songs with talk between them, a jingle, a repeat; 16 kHz and a 2-minute
+/// buffer: the simulated card has 13 MB free). The programme: talk 0–12 s,
+/// The Pines – Dreamers 12–74 s, talk, Ana Ruiz – Night Train 83–139 s,
+/// a jingle, talk, Dreamers again 153–215 s (its repeat is decided about
+/// 226 s in: "Already in your library"), talk.
+fn tape_cases(add: &mut dyn FnMut(String, String)) {
+    let on = "set:0x0705=0 set:0x070A=2 set:clock=14:05:00 set:tapestation=on set:radio=101900 \
+              goto:Radio wait:300 expect-screen:Radio";
+    let rec = format!("{on} menu down*3 ok wait:100");
+    let stop = "hold:ok wait:100 ok wait:3000";
+    let journeys: &[(&str, String)] = &[
+        ("talk", format!("{rec} wait:3000")),
+        ("song", format!("{rec} wait:30000")),
+        ("paused", format!("{rec} wait:30000 hold:next wait:200")),
+        ("menu", format!("{rec} wait:1000 menu")),
+        ("settings", format!("{on} menu down*4 ok")),
+        ("settings_length", format!("{on} menu down*4 ok down*5 ok")),
+        ("stop_ask", format!("{rec} wait:2000 hold:ok")),
+        ("already", format!("{rec} wait:226000")),
+        ("home", format!("{rec} wait:2000 back wait:200 expect-screen:Home")),
+        (
+            "folder",
+            format!(
+                "{rec} wait:160000 {stop} goto:Recorder wait:200 menu down*7 ok wait:200 \
+                 expect-screen:Recordings ok wait:200 ok wait:200"
+            ),
+        ),
+        (
+            "album",
+            format!(
+                "set:library=ready {rec} wait:160000 {stop} back wait:100 goto:Music wait:100 \
+                 down*2 ok wait:100 ok wait:100"
+            ),
+        ),
+    ];
+    for (t, l) in [("dark", "latin"), ("light", "cjk")] {
+        for (name, script) in journeys {
+            add(format!("tape_{name}_{t}_{l}"), format!("@apps theme:{t} lang:{l} {script}"));
         }
     }
 }

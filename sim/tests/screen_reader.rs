@@ -126,7 +126,7 @@ fn lint_journeys() -> Vec<(&'static str, String)> {
         ("bt paired", "set:bt=on next*3 ok wait:100 down*3 ok expect-screen:BtPaired".into()),
         ("recorder", "next*4 ok wait:200 expect-screen:Recorder".into()),
         ("recording", "set:recsignal=tone next*4 ok wait:200 ok wait:1500".into()),
-        ("recordings", "next*4 ok wait:200 menu down*8 ok wait:200 expect-screen:Recordings".into()),
+        ("recordings", "next*4 ok wait:200 menu down*7 ok wait:200 expect-screen:Recordings".into()),
         ("steps", "set:steps=4321 next*6 ok expect-screen:Steps".into()),
         ("steps week", "set:week=3000/9000/12000/500/7000/0/4321 next*6 ok next".into()),
         ("stopwatch", "next*7 ok wait:100 expect-screen:Stopwatch".into()),

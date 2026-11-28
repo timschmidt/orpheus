@@ -121,7 +121,7 @@ impl Config {
     /// part must still be in the ring when it is extracted).
     #[must_use]
     pub fn new(rate: u32, search: Search, ring_ms: u64) -> Config {
-        let margin = (ring_ms / 8).max(30_000);
+        let margin = (ring_ms / 8).max(20_000);
         let part = ring_ms.saturating_sub(margin).clamp(30_000, u64::from(MAX_PART_MS));
         Config {
             window_frames: crate::level::Meter::window_frames(rate),

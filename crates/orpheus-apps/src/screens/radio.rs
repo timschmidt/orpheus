@@ -7,7 +7,17 @@
 //! powered down); Back leaves the app, the radio keeps playing (the status
 //! bar shows FM). While a seek or an auto-scan runs, Prev/Next (and Back
 //! during a scan) stop it. Menu: Save/Remove preset, Presets…, Auto-scan
-//! (asks before replacing a list), Force mono, Region, Stop radio.
+//! (asks before replacing a list), Force mono, Region, Stop radio; and the
+//! tape (UI-5e, 05 §7.3.1): Record / Stop recording, Pause tape, Recording
+//! settings… (format, quality, automatic gain, keep, partial songs, tape
+//! length, buffer, split search).
+//!
+//! While the tape runs the top line shows a red ● and the tape counter,
+//! the text line the song being taped ("● Artist – Title", "● recording"
+//! while RDS names nothing); OK still mutes (the capture goes on); OK held
+//! asks "Stop recording?"; Next held is the deck's pause. The deck's notes
+//! ("Already in your library: …", "Side B: the tape is turned", …) are
+//! toasts.
 //!
 //! The earphone cable is the antenna: without earphones the text line
 //! says so (tuning still works).
@@ -26,10 +36,12 @@ use orpheus_ui::widgets::misc::{draw_big_value, draw_progress, draw_spinner};
 
 use super::RADIO_PRESETS;
 use crate::services::{
-    PresetOp, RadioInfo, RadioPhase, RadioRequest, Region, Services, push_mhz, push_preset_name,
+    PresetOp, RadioInfo, RadioPhase, RadioRequest, Region, Services, TapeInfo, TapeNote, TapePhase,
+    TapeRequest, other, push_mhz, push_preset_name, radio_event,
 };
 use crate::settings::id;
 use crate::strings::{Lang, Str};
+use orpheus_ui::event::ServiceEvent;
 
 const M_SAVE: u16 = 1;
 const M_REMOVE: u16 = 2;
@@ -39,10 +51,92 @@ const M_MONO: u16 = 5;
 const M_REGION: u16 = 6;
 const M_STOP: u16 = 7;
 const M_REGION_0: u16 = 10;
+const M_TAPE_REC: u16 = 20;
+const M_TAPE_STOP: u16 = 21;
+const M_TAPE_PAUSE: u16 = 22;
+const M_TAPE_SET: u16 = 23;
+const M_T_FORMAT: u16 = 24;
+const M_T_QUALITY: u16 = 25;
+const M_T_AGC: u16 = 26;
+const M_T_KEEP: u16 = 27;
+const M_T_PARTIAL: u16 = 28;
+const M_T_LENGTH: u16 = 29;
+const M_T_BUFFER: u16 = 30;
+const M_T_SPLIT: u16 = 31;
+/// Sub-menu choices: `base + index`.
+const M_T_FORMAT_0: u16 = 40;
+const M_T_QUALITY_0: u16 = 50;
+const M_T_KEEP_0: u16 = 60;
+const M_T_LENGTH_0: u16 = 70;
+const M_T_BUFFER_0: u16 = 80;
+const M_T_SPLIT_0: u16 = 100;
 const DLG_SCAN: u16 = 0x300;
+const DLG_TAPE_STOP: u16 = 0x301;
+
+const T_FORMATS: [&str; 3] = ["WAV", "WAV ADPCM", "FLAC"];
+const T_QUALITIES: [Str; 3] = [Str::QVoice, Str::QStandard, Str::QHigh];
+const T_KEEP: [Str; 2] = [Str::KeepSongs, Str::KeepEverything];
+const T_LENGTHS: [&str; 3] = ["C60", "C90", "C120"];
+/// The buffer's menu choices (Settings › Radio has every minute 2–60).
+const T_BUFFERS: [(i16, &str); 8] = [
+    (2, "2 min"),
+    (5, "5 min"),
+    (10, "10 min"),
+    (15, "15 min"),
+    (20, "20 min"),
+    (30, "30 min"),
+    (45, "45 min"),
+    (60, "60 min"),
+];
+const T_SPLITS: [Str; 3] = [Str::SearchTighter, Str::TextNormal, Str::SearchLooser];
+
+/// A tape note: the toast's text, and the text line's (with the song it
+/// is about, or the longer wording).
+fn note_text<const N: usize, const M: usize>(
+    l: Lang,
+    n: TapeNote,
+    song: &str,
+    toast: &mut StrBuf<N>,
+    line: &mut StrBuf<M>,
+) {
+    let (s, long) = match n {
+        TapeNote::Already => (Str::TapeAlreadyShort, Str::TapeAlready),
+        TapeNote::Replaced => (Str::TapeReplacedShort, Str::TapeReplaced),
+        TapeNote::Lost => (Str::TapeLostShort, Str::TapeLost),
+        TapeNote::Turned => (Str::TapeTurnedShort, Str::TapeTurned),
+        TapeNote::Full => (Str::TapeFull, Str::TapeFull),
+        TapeNote::TapeOnly => (Str::TapeOnlyShort, Str::TapeOnly),
+        TapeNote::CardFull => (Str::TapeCardFullShort, Str::TapeCardFull),
+        TapeNote::CardError => (Str::TapeCardErrorShort, Str::TapeCardError),
+        TapeNote::NoCard => (Str::NoCard, Str::TapeNoCard),
+    };
+    toast.push_str(l.get(s));
+    line.push_str(l.get(long));
+    if !song.is_empty() {
+        line.push_str(": ");
+        line.push_str_or_ellipsis(song);
+    }
+}
+
+/// "12:34" (minutes may pass 99).
+fn push_counter<const N: usize>(ms: u32, out: &mut StrBuf<N>) {
+    let s = ms / 1000;
+    out.push_u32_padded(s / 60, 2);
+    out.push(':');
+    out.push_u32_padded(s % 60, 2);
+}
 
 /// The text line (radio text, or the antenna note).
 const TEXT_Y: i16 = 88;
+/// Where the text line starts after the tape's dot.
+const TAPE_TEXT_X: i16 = 17;
+/// How long the text line shows a note of the deck (ms).
+const NOTE_LINE_MS: u64 = 6000;
+
+/// The tape's sign: recording or paused.
+fn tape_icon(p: TapePhase) -> &'static orpheus_ui::icons::Icon {
+    if p == TapePhase::Paused { &orpheus_ui::icons::PAUSE } else { &orpheus_ui::icons::RECORD }
+}
 
 /// The region names, in the setting's order.
 const REGIONS: [Str; 5] = [Str::Europe, Str::UnitedStates, Str::World, Str::Japan, Str::Wide];
@@ -68,6 +162,9 @@ struct Shown {
     ps: u32,
     text: u32,
     lang: &'static str,
+    /// The tape: phase and counter (whole seconds).
+    tape: TapePhase,
+    tape_s: u32,
 }
 
 fn hash(s: &str) -> u32 {
@@ -86,10 +183,22 @@ pub struct RadioScreen {
     spin: Option<u8>,
     ticks: bool,
     scanning: bool,
+    /// The tape's last note seen (toasts only for newer ones).
+    note_seq: u16,
+    taping: bool,
+    tape_phase: TapePhase,
+    /// The text line shows the taped song (built in `text`), or the
+    /// deck's last note with its song until `note_until`.
+    tape_line: StrBuf<128>,
+    note_line: StrBuf<128>,
+    note_until: Instant,
 }
 
 impl RadioScreen {
-    fn text<'a, S: Services + ?Sized>(&self, svc: &'a S, info: &RadioInfo) -> &'a str {
+    fn text<'a, S: Services + ?Sized>(&'a self, svc: &'a S, info: &RadioInfo) -> &'a str {
+        if svc.tape().phase.is_on() && info.antenna {
+            return self.tape_line.as_str();
+        }
         if !info.antenna {
             self.lang.get(Str::RadioAntenna)
         } else if info.phase == RadioPhase::Playing {
@@ -152,7 +261,16 @@ impl RadioScreen {
         if on && sh.stereo {
             g.text(e + 23, 13, "ST", FontId::UiBold, text);
         }
-        if let Some(i) = sh.preset {
+        if sh.tape.is_on() {
+            // The tape: a red dot (a pause sign while paused) and the
+            // counter, where the preset number is otherwise.
+            let warn = g.c(Role::Warning);
+            let mut t = StrBuf::<16>::new();
+            push_counter(sh.tape_s * 1000, &mut t);
+            let tw = g.measure(t.as_str(), FontId::UiBold);
+            g.text(w - 4 - tw, 13, t.as_str(), FontId::UiBold, warn);
+            g.icon(w - 17 - tw, 4, tape_icon(sh.tape), warn);
+        } else if let Some(i) = sh.preset {
             let mut p = StrBuf::<8>::new();
             push_preset_no(i, &mut p);
             g.text_in(w - 44, 13, 40, p.as_str(), FontId::UiBold, acc, Align::Right);
@@ -174,12 +292,20 @@ impl RadioScreen {
 
     fn draw_text<S: Services + ?Sized>(&self, svc: &S, g: &mut Gfx<'_>, info: &RadioInfo) {
         let (w, _) = g.size();
-        let r = Rect::new(4, TEXT_Y - 13, w - 8, 17);
-        g.fill_role(r, Role::Bg);
+        let full = Rect::new(4, TEXT_Y - 13, w - 8, 17);
+        g.fill_role(full, Role::Bg);
         let s = self.text(svc, info);
         let c = g.c(if info.antenna { Role::Text } else { Role::Warning });
-        if self.text_over > 0 {
-            let x = 4 - self.scroll;
+        // The tape: its dot first, the text after it.
+        let tape = self.taping && info.antenna;
+        let left = if tape { TAPE_TEXT_X } else { 4 };
+        if tape {
+            let warn = g.c(Role::Warning);
+            g.icon(4, TEXT_Y - 10, tape_icon(self.tape_phase), warn);
+        }
+        let r = Rect::new(left, TEXT_Y - 13, w - 4 - left, 17);
+        if self.text_over > 0 || tape {
+            let x = left - self.scroll;
             g.with_clip(r, |g| {
                 g.text(x, TEXT_Y, s, FontId::Ui, c);
             });
@@ -231,9 +357,86 @@ impl RadioScreen {
             m if (M_REGION_0..M_REGION_0 + 5).contains(&m) => {
                 cx.svc.set_setting(id::RADIO_REGION, i16::try_from(m - M_REGION_0).unwrap_or(0));
             }
-            _ => {}
+            M_TAPE_REC => {
+                cx.svc.tape_request(TapeRequest::Start);
+                cx.ui.toast(l.get(Str::TapeStarted));
+            }
+            M_TAPE_STOP => self.ask_stop(cx),
+            M_TAPE_PAUSE => {
+                let paused = cx.svc.tape().phase == TapePhase::Paused;
+                cx.svc.tape_request(TapeRequest::Pause(!paused));
+            }
+            M_T_AGC => cx.svc.set_setting(id::TAPE_AGC, i16::from(value != 0)),
+            M_T_PARTIAL => cx.svc.set_setting(id::TAPE_PARTIAL, i16::from(value != 0)),
+            m => {
+                let pick = |base: u16, n: usize| {
+                    (base..base + n as u16).contains(&m).then(|| i16::try_from(m - base).unwrap_or(0))
+                };
+                if let Some(v) = pick(M_T_FORMAT_0, T_FORMATS.len()) {
+                    cx.svc.set_setting(id::TAPE_FORMAT, v);
+                } else if let Some(v) = pick(M_T_QUALITY_0, T_QUALITIES.len()) {
+                    cx.svc.set_setting(id::TAPE_QUALITY, v);
+                } else if let Some(v) = pick(M_T_KEEP_0, T_KEEP.len()) {
+                    cx.svc.set_setting(id::TAPE_KEEP, v);
+                } else if let Some(v) = pick(M_T_LENGTH_0, 4) {
+                    cx.svc.set_setting(id::TAPE_LENGTH, v);
+                } else if let Some(v) = pick(M_T_BUFFER_0, T_BUFFERS.len()) {
+                    cx.svc.set_setting(id::TAPE_BUFFER, T_BUFFERS[usize::try_from(v).unwrap_or(0)].0);
+                } else if let Some(v) = pick(M_T_SPLIT_0, T_SPLITS.len()) {
+                    cx.svc.set_setting(id::TAPE_SPLIT, v);
+                }
+            }
         }
         Nav::Stay
+    }
+
+    fn ask_stop<S: Services + ?Sized>(&self, cx: &mut Cx<'_, S>) {
+        let l = self.lang;
+        let mut d = DialogSpec::confirm(
+            DLG_TAPE_STOP,
+            l.get(Str::StopRecQ),
+            l.get(Str::TapeStopText),
+            l.get(Str::Cancel),
+            l.get(Str::StopBtn),
+        );
+        // Stop focused (a confirm's default): everything finished is kept.
+        d.focus = 1;
+        cx.ui.dialog(d);
+    }
+
+    /// The text line of the tape (after its dot): "Artist – Title",
+    /// "recording", "paused", or a fresh note of the deck.
+    fn tape_text<S: Services + ?Sized>(&mut self, svc: &S, t: &TapeInfo, now: Instant) {
+        let l = self.lang;
+        self.tape_line.clear();
+        let song = svc.tape_song();
+        if !self.note_line.is_empty() && self.note_until.0 > now.0 {
+            let n = self.note_line;
+            self.tape_line.push_str(n.as_str());
+        } else if t.phase == TapePhase::Paused {
+            self.tape_line.push_str(l.get(Str::TapePaused));
+        } else if song.is_empty() {
+            self.tape_line.push_str(l.get(Str::TapeRecording));
+        } else {
+            self.tape_line.push_str_or_ellipsis(song);
+        }
+    }
+
+    /// A toast for a newer note of the deck, and the note in the text
+    /// line for a few seconds.
+    fn tape_toast<S: Services + ?Sized>(&mut self, cx: &mut Cx<'_, S>) {
+        let t = cx.svc.tape();
+        if t.note_seq == self.note_seq {
+            return;
+        }
+        self.note_seq = t.note_seq;
+        if let Some(n) = t.note {
+            let mut toast = StrBuf::<48>::new();
+            self.note_line.clear();
+            note_text(self.lang, n, cx.svc.tape_note_song(), &mut toast, &mut self.note_line);
+            self.note_until = cx.now.add_ms(NOTE_LINE_MS);
+            cx.ui.toast(toast.as_str());
+        }
     }
 }
 
@@ -241,6 +444,7 @@ impl<S: Services + ?Sized> Screen<S> for RadioScreen {
     fn enter(&mut self, cx: &mut Cx<'_, S>, _arg: Arg) {
         self.lang = cx.svc.lang();
         self.shown = None;
+        self.note_seq = cx.svc.tape().note_seq;
         // Opening the app plays the radio (music stops).
         if !cx.svc.radio().phase.is_on() {
             cx.svc.radio_request(RadioRequest::Start);
@@ -269,10 +473,18 @@ impl<S: Services + ?Sized> Screen<S> for RadioScreen {
                 Nav::Stay
             }
             Event::Key(Key::Ok, KeyPhase::Hold) => {
-                if info.phase.is_on() {
+                if cx.svc.tape().phase.is_on() {
+                    self.ask_stop(cx);
+                } else if info.phase.is_on() {
                     cx.svc.radio_request(RadioRequest::Stop);
                     cx.ui.toast(self.lang.get(Str::RadioOff));
                 }
+                Nav::Stay
+            }
+            // The deck's pause button while the tape runs.
+            Event::Key(Key::Next, KeyPhase::Hold) if cx.svc.tape().phase.is_on() => {
+                let paused = cx.svc.tape().phase == TapePhase::Paused;
+                cx.svc.tape_request(TapeRequest::Pause(!paused));
                 Nav::Stay
             }
             Event::Key(k @ (Key::Prev | Key::Next), KeyPhase::Up { held: false }) => {
@@ -305,6 +517,15 @@ impl<S: Services + ?Sized> Screen<S> for RadioScreen {
                 cx.svc.radio_request(RadioRequest::Scan);
                 Nav::Stay
             }
+            Event::Ui(UiEvent::Dialog { id: DLG_TAPE_STOP, button: 1 }) => {
+                cx.svc.tape_request(TapeRequest::Stop);
+                cx.ui.toast(self.lang.get(Str::TapeStopped));
+                Nav::Stay
+            }
+            Event::Service(ServiceEvent::Other { kind: other::RADIO, value: radio_event::TAPE }) => {
+                self.tape_toast(cx);
+                Nav::Stay
+            }
             _ => Nav::Stay,
         }
     }
@@ -312,8 +533,15 @@ impl<S: Services + ?Sized> Screen<S> for RadioScreen {
     fn draw(&mut self, cx: &Cx<'_, S>, g: &mut Gfx<'_>, dirty: Dirty) {
         let svc = &*cx.svc;
         let info = svc.radio();
+        let tape = svc.tape();
+        self.taping = tape.phase.is_on();
+        self.tape_phase = tape.phase;
+        if self.taping {
+            self.tape_text(svc, &tape, cx.now);
+        }
         let preset = svc.presets().find(info.khz);
-        let text = self.text(svc, &info);
+        let text_buf = StrBuf::<192>::from(self.text(svc, &info));
+        let text = text_buf.as_str();
         let sh = Shown {
             phase: info.phase,
             khz: info.khz,
@@ -327,6 +555,8 @@ impl<S: Services + ?Sized> Screen<S> for RadioScreen {
             ps: hash(svc.radio_ps()),
             text: hash(text),
             lang: self.lang.code(),
+            tape: tape.phase,
+            tape_s: tape.elapsed_ms / 1000,
         };
         let shows_text =
             matches!(info.phase, RadioPhase::Playing | RadioPhase::Off | RadioPhase::NotResponding);
@@ -334,7 +564,8 @@ impl<S: Services + ?Sized> Screen<S> for RadioScreen {
         if self.shown.is_none_or(|s| s.text != sh.text) {
             self.text_since = cx.now;
             let (w, _) = g.size();
-            self.text_over = (g.measure(text, FontId::Ui) - (w - 8)).max(0);
+            let room = if self.taping { w - 4 - TAPE_TEXT_X } else { w - 8 };
+            self.text_over = (g.measure(text, FontId::Ui) - room).max(0);
         }
         let scroll = if shows_text && g.motion {
             marquee_offset(cx.now.since(self.text_since), self.text_over)
@@ -348,7 +579,7 @@ impl<S: Services + ?Sized> Screen<S> for RadioScreen {
         self.scanning = info.phase == RadioPhase::Scanning;
         // Ticks while something moves (the firmware's UI loop also picks
         // up the radio's progress on them).
-        self.ticks = spinning || self.scanning || (shows_text && self.text_over > 0);
+        self.ticks = spinning || self.scanning || (shows_text && self.text_over > 0) || self.taping;
         if dirty == Dirty::All || self.shown != Some(sh) {
             self.scroll = scroll;
             self.draw_all(svc, g, &info, &sh);
@@ -378,10 +609,74 @@ impl<S: Services + ?Sized> Screen<S> for RadioScreen {
                 }
                 out.action(M_PRESETS, l.get(Str::PresetsDots));
                 out.action(M_SCAN, l.get(Str::AutoScan));
+                // The tape (05 §7.3.1).
+                let tape = svc.tape().phase;
+                if tape.is_on() {
+                    out.action(M_TAPE_STOP, l.get(Str::TapeStop));
+                    let paused = tape == TapePhase::Paused;
+                    out.action(M_TAPE_PAUSE, l.get(if paused { Str::TapeResume } else { Str::TapePause }));
+                } else if info.phase == RadioPhase::Playing {
+                    out.action(M_TAPE_REC, l.get(Str::TapeRecord));
+                }
+                out.sub(M_TAPE_SET, l.get(Str::TapeSettingsDots));
                 out.toggle(M_MONO, l.get(Str::ForceMono), svc.setting(id::FORCE_MONO) != 0);
                 out.sub(M_REGION, l.get(Str::Region));
-                if info.phase.is_on() {
+                if info.phase.is_on() && !tape.is_on() {
                     out.action(M_STOP, l.get(Str::StopRadio));
+                }
+            }
+            Some(M_TAPE_SET) => {
+                out.title(l.get(Str::TapeSettingsDots));
+                out.sub(M_T_FORMAT, l.get(Str::RecFormat));
+                out.sub(M_T_QUALITY, l.get(Str::Quality));
+                out.toggle(M_T_AGC, l.get(Str::AutoGain), svc.setting(id::TAPE_AGC) != 0);
+                out.sub(M_T_KEEP, l.get(Str::TapeKeep));
+                out.toggle(M_T_PARTIAL, l.get(Str::PartialSongs), svc.setting(id::TAPE_PARTIAL) != 0);
+                out.sub(M_T_LENGTH, l.get(Str::TapeLength));
+                out.sub(M_T_BUFFER, l.get(Str::TapeBuffer));
+                out.sub(M_T_SPLIT, l.get(Str::SplitSearch));
+            }
+            Some(M_T_FORMAT) => {
+                out.title(l.get(Str::RecFormat));
+                let cur = svc.setting(id::TAPE_FORMAT);
+                for (i, f) in T_FORMATS.iter().enumerate() {
+                    out.radio(M_T_FORMAT_0 + i as u16, f, cur == i as i16);
+                }
+            }
+            Some(M_T_QUALITY) => {
+                out.title(l.get(Str::Quality));
+                let cur = svc.setting(id::TAPE_QUALITY);
+                for (i, q) in T_QUALITIES.iter().enumerate() {
+                    out.radio(M_T_QUALITY_0 + i as u16, l.get(*q), cur == i as i16);
+                }
+            }
+            Some(M_T_KEEP) => {
+                out.title(l.get(Str::TapeKeep));
+                let cur = svc.setting(id::TAPE_KEEP);
+                for (i, k) in T_KEEP.iter().enumerate() {
+                    out.radio(M_T_KEEP_0 + i as u16, l.get(*k), cur == i as i16);
+                }
+            }
+            Some(M_T_LENGTH) => {
+                out.title(l.get(Str::TapeLength));
+                let cur = svc.setting(id::TAPE_LENGTH);
+                for (i, c) in T_LENGTHS.iter().enumerate() {
+                    out.radio(M_T_LENGTH_0 + i as u16, c, cur == i as i16);
+                }
+                out.radio(M_T_LENGTH_0 + 3, l.get(Str::Unlimited), cur == 3);
+            }
+            Some(M_T_BUFFER) => {
+                out.title(l.get(Str::TapeBuffer));
+                let cur = svc.setting(id::TAPE_BUFFER);
+                for (i, (v, label)) in T_BUFFERS.iter().enumerate() {
+                    out.radio(M_T_BUFFER_0 + i as u16, label, cur == *v);
+                }
+            }
+            Some(M_T_SPLIT) => {
+                out.title(l.get(Str::SplitSearch));
+                let cur = svc.setting(id::TAPE_SPLIT);
+                for (i, x) in T_SPLITS.iter().enumerate() {
+                    out.radio(M_T_SPLIT_0 + i as u16, l.get(*x), cur == i as i16);
                 }
             }
             Some(M_REGION) => {
@@ -396,7 +691,13 @@ impl<S: Services + ?Sized> Screen<S> for RadioScreen {
     }
 
     fn wants(&self) -> Wants {
-        let hint = if self.scanning { Str::HintRadioScan } else { Str::HintRadio };
+        let hint = if self.scanning {
+            Str::HintRadioScan
+        } else if self.taping {
+            Str::HintRadioTape
+        } else {
+            Str::HintRadio
+        };
         Wants {
             ticks: self.ticks,
             title: Some(self.lang.get(Str::AppRadio)),

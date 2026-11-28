@@ -16,7 +16,8 @@
 //! increasing offsets, wrapping) and one for the song being written; the
 //! reads of the ring are 8 KiB pieces behind the writes.
 
-use core::cell::RefCell;
+use core::borrow::{Borrow, BorrowMut};
+use core::cell::{Ref, RefCell, RefMut};
 
 use orpheus_fs::{BlockDevice, DirEntry, File, Locator, OpenMode, Volume};
 use orpheus_library::journal;
@@ -29,6 +30,16 @@ use crate::live::{Live, RingView};
 use crate::name::{self, FileName, Path, RADIO_DIR, RING_DIR, RING_PATH};
 use crate::split::{Kind, Piece};
 use crate::tags::{self, Tags};
+
+/// The live side, owned (`RefCell<Live>`) or borrowed from where the
+/// caller keeps it (`RefCell<&mut Live>`: the firmware's arena).
+fn lv<L: BorrowMut<Live>>(c: &RefCell<L>) -> RefMut<'_, Live> {
+    RefMut::map(c.borrow_mut(), |l| l.borrow_mut())
+}
+
+fn lr<L: Borrow<Live>>(c: &RefCell<L>) -> Ref<'_, Live> {
+    Ref::map(c.borrow(), |l| l.borrow())
+}
 
 /// The file-system result on `D`.
 pub type FsResult<T, D> = orpheus_fs::Result<T, <D as BlockDevice>::Error>;
@@ -560,10 +571,10 @@ impl<B: AsRef<[i16]> + AsMut<[i16]>> Card<B> {
     }
 
     /// One bounded piece of card work (see the module documentation).
-    pub async fn step<D: BlockDevice, C: Catalog<D>, S: Stage>(
+    pub async fn step<L: BorrowMut<Live>, D: BlockDevice, C: Catalog<D>, S: Stage>(
         &mut self,
         vol: &mut Volume<'_, D>,
-        live: &RefCell<Live>,
+        live: &RefCell<L>,
         stage: &S,
         cat: &mut C,
         read: &mut [u8],
@@ -576,13 +587,13 @@ impl<B: AsRef<[i16]> + AsMut<[i16]>> Card<B> {
     }
 
     /// The stage's next chunk to the ring, if one is due; whether one was.
-    pub async fn ring_step<D: BlockDevice, S: Stage>(
+    pub async fn ring_step<L: BorrowMut<Live>, D: BlockDevice, S: Stage>(
         &mut self,
         vol: &mut Volume<'_, D>,
-        live: &RefCell<Live>,
+        live: &RefCell<L>,
         stage: &S,
     ) -> bool {
-        let w = live.borrow_mut().next_write();
+        let w = lv(live).next_write();
         if let Some(w) = w {
             self.ring.set_position(w.file_at);
             let ok = vol.write(&mut self.ring, stage.bytes(w.at, w.len)).await.is_ok();
@@ -592,7 +603,7 @@ impl<B: AsRef<[i16]> + AsMut<[i16]>> Card<B> {
                 self.ring_len = end;
             }
             let failed = {
-                let mut l = live.borrow_mut();
+                let mut l = lv(live);
                 l.written(ok);
                 l.failed()
             };
@@ -610,17 +621,17 @@ impl<B: AsRef<[i16]> + AsMut<[i16]>> Card<B> {
 
     /// The song work: a step of the extraction, else the next finished
     /// piece; [`Activity::Finished`] when the tape is over.
-    pub async fn song_step<D: BlockDevice, C: Catalog<D>>(
+    pub async fn song_step<L: BorrowMut<Live>, D: BlockDevice, C: Catalog<D>>(
         &mut self,
         vol: &mut Volume<'_, D>,
-        live: &RefCell<Live>,
+        live: &RefCell<L>,
         cat: &mut C,
         read: &mut [u8],
         out: &mut [u8],
     ) -> Activity {
         // 2. The song being extracted.
         if let Some(mut job) = self.job.take() {
-            let view = live.borrow().view();
+            let view = lr(live).view();
             let before = job.bytes;
             let st = job.step(vol, &mut self.ring, &view, read, out).await;
             self.spend(job.bytes - before);
@@ -646,14 +657,14 @@ impl<B: AsRef<[i16]> + AsMut<[i16]>> Card<B> {
                     if self.end.is_none() {
                         self.end = Some(End::CardError);
                         self.deck.tell(Note::CardError, "", "");
-                        live.borrow_mut().stop();
+                        lv(live).stop();
                     }
                 }
             }
             return Activity::Song;
         }
         // 3. The next finished piece.
-        let piece = live.borrow_mut().pop();
+        let piece = lv(live).pop();
         if let Some(p) = piece {
             if self.end.is_some() {
                 return Activity::Song;
@@ -661,7 +672,7 @@ impl<B: AsRef<[i16]> + AsMut<[i16]>> Card<B> {
             self.consider(vol, live, cat, &p, read).await;
             return Activity::Song;
         }
-        let l = live.borrow();
+        let l = lr(live);
         if l.stopping() && l.drained() {
             return Activity::Finished(self.end.unwrap_or(if self.deck.full {
                 End::TapeFull
@@ -672,25 +683,29 @@ impl<B: AsRef<[i16]> + AsMut<[i16]>> Card<B> {
         Activity::Idle
     }
 
-    async fn card_full<D: BlockDevice>(&mut self, vol: &mut Volume<'_, D>, live: &RefCell<Live>) {
+    async fn card_full<L: BorrowMut<Live>, D: BlockDevice>(
+        &mut self,
+        vol: &mut Volume<'_, D>,
+        live: &RefCell<L>,
+    ) {
         self.end = Some(End::CardFull);
         self.deck.tell(Note::CardFull, "", "");
-        live.borrow_mut().stop();
+        lv(live).stop();
         if let Some(job) = self.job.take() {
             self.deck.unsave(&job.save);
             self.spare = Some(job.abort(vol).await);
         }
     }
 
-    async fn consider<D: BlockDevice, C: Catalog<D>>(
+    async fn consider<L: BorrowMut<Live>, D: BlockDevice, C: Catalog<D>>(
         &mut self,
         vol: &mut Volume<'_, D>,
-        live: &RefCell<Live>,
+        live: &RefCell<L>,
         cat: &mut C,
         p: &Piece,
         scratch: &mut [u8],
     ) {
-        let lost = p.start < live.borrow().view().oldest();
+        let lost = p.start < lr(live).view().oldest();
         let plan = self.deck.plan(p, lost);
         let found = match plan {
             Plan::Drop(_) => return,
@@ -706,7 +721,7 @@ impl<B: AsRef<[i16]> + AsMut<[i16]>> Card<B> {
         };
         let Ok(mut save) = self.deck.decide(p, found, cat.has_library()) else {
             if self.deck.full {
-                live.borrow_mut().stop();
+                lv(live).stop();
                 self.end = Some(End::TapeFull);
             }
             return;

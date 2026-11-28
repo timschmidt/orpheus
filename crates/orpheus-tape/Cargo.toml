@@ -8,6 +8,7 @@ rust-version.workspace = true
 publish = false
 
 [dependencies]
+orpheus-apps = { path = "../orpheus-apps" }
 orpheus-fs = { path = "../orpheus-fs" }
 orpheus-library = { path = "../orpheus-library" }
 orpheus-player = { path = "../orpheus-player" }

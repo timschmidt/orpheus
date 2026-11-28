@@ -1320,8 +1320,36 @@ mod matrix {
         row(0x0703);
     }
     #[test]
-    fn s0801() {
-        row(0x0801);
+    fn s0704() {
+        row(0x0704);
+    }
+    #[test]
+    fn s0705() {
+        row(0x0705);
+    }
+    #[test]
+    fn s0706() {
+        row(0x0706);
+    }
+    #[test]
+    fn s0707() {
+        row(0x0707);
+    }
+    #[test]
+    fn s0708() {
+        row(0x0708);
+    }
+    #[test]
+    fn s0709() {
+        row(0x0709);
+    }
+    #[test]
+    fn s070a() {
+        row(0x070A);
+    }
+    #[test]
+    fn s070b() {
+        row(0x070B);
     }
     #[test]
     fn s0802() {

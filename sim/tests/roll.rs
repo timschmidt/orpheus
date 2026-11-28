@@ -104,7 +104,7 @@ fn cases() -> Vec<Case> {
             "recordings",
             format!(
                 "{RECORDER} ok wait:1500 hold:ok next ok wait:200 set:clock=12:45:10 ok wait:1500 hold:ok next ok \
-                 wait:200 menu down*8 ok wait:200 expect-screen:Recordings"
+                 wait:200 menu down*7 ok wait:200 expect-screen:Recordings"
             ),
             "wait:100",
             true,

@@ -49,6 +49,7 @@ pub mod seq;
 pub mod speech;
 pub mod steps;
 pub mod system;
+pub mod tape;
 pub mod update;
 #[cfg(feature = "window")]
 pub mod window;

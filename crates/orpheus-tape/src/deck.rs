@@ -114,6 +114,22 @@ impl Default for Config {
 pub const CHANNELS: u8 = 2;
 
 impl Config {
+    /// Radio › Recording settings… (the Radio group's `0x0704`–`0x070B`).
+    #[must_use]
+    pub fn from_settings<S: orpheus_apps::services::SettingsService + ?Sized>(s: &S) -> Config {
+        use orpheus_apps::settings::id;
+        Config {
+            format: Format::from_index(s.setting(id::TAPE_FORMAT)),
+            rate: orpheus_rec::Quality::from_index(s.setting(id::TAPE_QUALITY)).rate(),
+            agc: s.setting(id::TAPE_AGC) != 0,
+            keep: if s.setting(id::TAPE_KEEP) == 1 { Keep::Everything } else { Keep::Songs },
+            partial: s.setting(id::TAPE_PARTIAL) != 0,
+            length: Length::from_index(s.setting(id::TAPE_LENGTH)),
+            buffer_min: u32::try_from(s.setting(id::TAPE_BUFFER).clamp(2, 60)).unwrap_or(15),
+            search: Search::from_index(s.setting(id::TAPE_SPLIT)),
+        }
+    }
+
     #[must_use]
     pub fn params(&self) -> orpheus_rec::Params {
         orpheus_rec::Params { rate: self.rate, channels: CHANNELS, format: self.format, level: 1 }

@@ -1274,6 +1274,7 @@ dependencies = [
  "orpheus-seq",
  "orpheus-steps",
  "orpheus-synth",
+ "orpheus-tape",
  "orpheus-tts",
  "orpheus-ui",
  "orpheus-update",
@@ -1304,6 +1305,7 @@ dependencies = [
 name = "orpheus-tape"
 version = "0.1.0"
 dependencies = [
+ "orpheus-apps",
  "orpheus-audio",
  "orpheus-codec-flac",
  "orpheus-codec-wav",

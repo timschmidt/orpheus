@@ -574,6 +574,83 @@ pub mod radio_event {
     pub const SCANNED: u32 = 3;
     /// The presets changed.
     pub const PRESETS: u32 = 4;
+    /// The tape changed ([`super::TapeInfo`]: phase, counter, the song
+    /// being taped, a new note).
+    pub const TAPE: u32 = 5;
+}
+
+/// What the radio's tape is doing (05 §7.3.1, UI-5e).
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
+pub enum TapePhase {
+    #[default]
+    Off,
+    /// Starting (the ring file being opened).
+    Starting,
+    Recording,
+    /// The deck's pause: the buffer runs on, nothing new is taped.
+    Paused,
+    /// Stopping: finished songs being written.
+    Stopping,
+}
+
+impl TapePhase {
+    /// The tape runs (the status bar's red dot).
+    #[must_use]
+    pub const fn is_on(self) -> bool {
+        !matches!(self, TapePhase::Off)
+    }
+}
+
+/// Something the deck tells the user (a toast), with the song it is
+/// about in [`RadioService::tape_note_song`].
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum TapeNote {
+    /// "Already in your library: Artist – Title".
+    Already,
+    /// "Replaced the incomplete copy: Artist – Title".
+    Replaced,
+    /// "Tape too short: one song lost".
+    Lost,
+    /// "Side B: the tape is turned".
+    Turned,
+    /// "The tape is full".
+    Full,
+    /// "Checking repeats in this tape only until the library is ready".
+    TapeOnly,
+    /// "Card full: the tape stopped".
+    CardFull,
+    /// "The tape stopped: the card could not be written".
+    CardError,
+    /// "No card: the tape cannot start".
+    NoCard,
+}
+
+/// The tape's state, by value.
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
+pub struct TapeInfo {
+    pub phase: TapePhase,
+    /// The tape counter: recorded time (pauses not counted).
+    pub elapsed_ms: u32,
+    /// The side being recorded (0 A, 1 B).
+    pub side: u8,
+    /// Songs saved on this tape.
+    pub saved: u16,
+    /// RDS names a song now (the text line shows it).
+    pub song: bool,
+    /// The newest note and its number (a toast when it changes).
+    pub note: Option<TapeNote>,
+    pub note_seq: u16,
+}
+
+/// Requests to the tape.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum TapeRequest {
+    /// Record what the radio plays (Radio menu › Record).
+    Start,
+    /// Stop: everything finished is kept.
+    Stop,
+    /// The deck's pause button (on/off).
+    Pause(bool),
 }
 
 /// The FM radio (05 §7.3, firmware `fm` task).
@@ -587,6 +664,19 @@ pub trait RadioService {
     fn presets(&self) -> &Presets;
     /// Change the presets; false if it could not be done (list full).
     fn preset_op(&mut self, op: PresetOp) -> bool;
+    /// The tape (05 §7.3.1).
+    fn tape(&self) -> TapeInfo {
+        TapeInfo::default()
+    }
+    fn tape_request(&mut self, _r: TapeRequest) {}
+    /// "Artist – Title" being taped (`""` while RDS names nothing).
+    fn tape_song(&self) -> &str {
+        ""
+    }
+    /// The song the newest note is about ("Artist – Title", `""` none).
+    fn tape_note_song(&self) -> &str {
+        ""
+    }
 }
 
 /// "101.90": a frequency in MHz with two decimals.
@@ -1128,17 +1218,6 @@ pub trait UpdateService {
     fn update_request(&mut self, r: UpdateRequest);
 }
 
-/// Settings › Recording › Source as a source.
-#[must_use]
-pub const fn rec_source(v: i16) -> RecSource {
-    // Value 2 (Line-in) was retired 2026-11-27: no line input on the
-    // board; the developer command can still try `rec start line`.
-    match v {
-        1 => RecSource::Fm,
-        _ => RecSource::Mic,
-    }
-}
-
 /// What Settings › Recording asks for, as the recorder's settings (both
 /// service implementations start recordings from this).
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -1154,7 +1233,9 @@ pub struct RecSettings {
 
 /// Read the recorder's settings.
 pub fn rec_settings<S: SettingsService + ?Sized>(s: &S) -> RecSettings {
-    let source = rec_source(s.setting(id::REC_SOURCE));
+    // The microphone: Source (0x0801) was retired with UI-5e (the radio
+    // is recorded by the Radio app's tape, 05 §7.3.1).
+    let source = RecSource::Mic;
     let format = RecFormat::from_index(s.setting(id::REC_FORMAT));
     let rate = RecQuality::from_index(s.setting(id::REC_QUALITY)).rate();
     let vox = orpheus_rec::vox::THRESHOLDS_DB.get(usize::try_from(s.setting(id::REC_VOX)).unwrap_or(0));

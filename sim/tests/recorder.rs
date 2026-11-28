@@ -128,15 +128,18 @@ fn formats_quality_and_flac() {
     }
 }
 
+/// UI-5e: the Recorder records the microphone only (Source retired: the
+/// radio is the Radio app's tape); it does not start the radio, and its
+/// files are named REC-….
 #[test]
-fn fm_source_starts_the_radio_and_names_the_station() {
-    let mut s = sim(&format!("set:0x0801=1 {APP} wait:1500"));
-    assert_eq!(s.sys.radio().phase, RadioPhase::Playing, "FM recording needs the radio");
+fn the_recorder_records_the_microphone() {
+    let mut s = sim(&format!("{APP} wait:1500"));
+    assert_eq!(s.sys.radio().phase, RadioPhase::Off, "the Recorder does not start the radio");
     run(&mut s, "ok wait:1500 hold:ok next ok wait:200");
     let (path, b) = last_file(&mut s);
-    assert!(path.starts_with("/Recordings/FM-87.50-"), "{path}");
+    assert!(path.starts_with("/Recordings/REC-"), "{path}");
     let (_, ch, _) = decode_file(&path, &b);
-    assert_eq!(ch, 2, "FM is recorded in stereo");
+    assert_eq!(ch, 1, "the microphone is mono");
 }
 
 #[test]
@@ -181,7 +184,7 @@ fn recordings_list_plays_and_deletes() {
         "{APP} ok wait:1500 hold:ok next ok wait:200 set:clock=12:45:10 ok wait:1500 hold:ok next ok wait:200"
     ));
     // Menu › Recordings… (last row).
-    run(&mut s, "menu down*8 ok wait:200 expect-screen:Recordings");
+    run(&mut s, "menu down*7 ok wait:200 expect-screen:Recordings");
     assert_eq!(phase(&s), RecPhase::Off, "the list disarms");
     assert_eq!(s.sys.listing().count, 2);
     // Newest first.
@@ -199,7 +202,7 @@ fn recordings_list_plays_and_deletes() {
 #[test]
 fn no_recordings_yet_and_no_card() {
     // The simulated card has an empty /Recordings.
-    let s = sim(&format!("{APP} menu down*8 ok wait:100 expect-screen:Recordings"));
+    let s = sim(&format!("{APP} menu down*7 ok wait:100 expect-screen:Recordings"));
     assert_eq!(s.sys.listing().count, 0);
     let s = sim("set:card=absent next*4 ok wait:100");
     assert_eq!(s.screen(), "Notice");
@@ -207,9 +210,9 @@ fn no_recordings_yet_and_no_card() {
 
 #[test]
 fn the_card_fills_up_and_the_recording_is_saved() {
-    // WAV 48 kHz stereo: the simulated card's free space lasts a minute
-    // or two.
-    let mut s = sim(&format!("set:0x0801=1 set:0x0803=2 {APP} ok"));
+    // WAV 48 kHz mono: the simulated card's free space lasts a few
+    // minutes.
+    let mut s = sim(&format!("set:0x0803=2 {APP} ok"));
     let mut ended = None;
     for _ in 0..40 {
         run(&mut s, "wait:10000");
@@ -223,6 +226,6 @@ fn the_card_fills_up_and_the_recording_is_saved() {
     assert!(free >= 1 << 20, "1 MiB is left: {free}");
     let (path, b) = last_file(&mut s);
     let (_, ch, frames) = decode_file(&path, &b);
-    assert_eq!(ch, 2);
+    assert_eq!(ch, 1);
     assert!(frames > 48_000 * 10, "{frames}");
 }

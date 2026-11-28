@@ -14,8 +14,10 @@
 //! when it is left (Disarm). OK starts; while recording OK pauses and
 //! resumes; Next drops a mark; OK held or Back asks "Stop recording?"
 //! (recordings are always saved). Up/Down: the manual input gain. Menu:
-//! source, format, quality, automatic gain, voice activation, auto split,
-//! monitor, low-cut, Recordings… (only while not recording).
+//! format, quality, automatic gain, voice activation, auto split,
+//! monitor, low-cut, Recordings… (only while not recording). The source
+//! is the microphone: the radio is recorded by the Radio app's tape
+//! (UI-5e, 05 §7.3.1).
 
 use orpheus_ui::event::{Event, Key, KeyPhase, ServiceEvent, UiEvent};
 use orpheus_ui::font::FontId;
@@ -30,13 +32,12 @@ use orpheus_ui::widgets::dialog::DialogSpec;
 use super::RECORDINGS;
 use super::clocks::{draw_big_time, push_hms};
 use crate::services::{
-    RadioRequest, RecEnd, RecFormat, RecInfo, RecPhase, RecRequest, RecSource, Services, other, push_left,
-    push_mhz, rec_event, rec_source,
+    RecEnd, RecFormat, RecInfo, RecPhase, RecRequest, RecSource, Services, other, push_left, push_mhz,
+    rec_event,
 };
 use crate::settings::id;
 use crate::strings::{Lang, Str};
 
-const M_SOURCE: u16 = 1;
 const M_FORMAT: u16 = 2;
 const M_QUALITY: u16 = 3;
 const M_AUTO_GAIN: u16 = 4;
@@ -47,7 +48,6 @@ const M_LOWCUT: u16 = 8;
 const M_LIST: u16 = 9;
 const M_STOP: u16 = 10;
 /// Sub-menu choices: `base + index`.
-const M_SOURCE_0: u16 = 20;
 const M_FORMAT_0: u16 = 30;
 const M_QUALITY_0: u16 = 40;
 const M_VOX_0: u16 = 50;
@@ -57,9 +57,6 @@ const DLG_STOP: u16 = 0x500;
 /// Meter scale floor (dBFS).
 const FLOOR: i32 = -60;
 
-/// The sources Settings › Recording › Source offers (no line input on the
-/// YM03: Line-in retired 2026-11-27).
-const SOURCES: [(RecSource, Str); 2] = [(RecSource::Mic, Str::Microphone), (RecSource::Fm, Str::FmRadio)];
 const FORMATS: [&str; 3] = ["WAV", "WAV ADPCM", "FLAC"];
 const QUALITIES: [Str; 3] = [Str::QVoice, Str::QStandard, Str::QHigh];
 const VOX: [&str; 4] = ["", "−50 dB", "−40 dB", "−30 dB"];
@@ -144,10 +141,6 @@ pub struct RecorderScreen {
 
 impl RecorderScreen {
     fn arm<S: Services + ?Sized>(cx: &mut Cx<'_, S>) {
-        // FM is recorded from the tuner: it has to play.
-        if rec_source(cx.svc.setting(id::REC_SOURCE)) == RecSource::Fm && !cx.svc.radio().phase.is_on() {
-            cx.svc.radio_request(RadioRequest::Start);
-        }
         cx.svc.rec_request(RecRequest::Arm);
     }
 
@@ -303,7 +296,6 @@ impl RecorderScreen {
                     }
                 };
             }
-            m if (M_SOURCE_0..M_SOURCE_0 + 3).contains(&m) => set(cx, id::REC_SOURCE, m - M_SOURCE_0),
             m if (M_FORMAT_0..M_FORMAT_0 + 3).contains(&m) => set(cx, id::REC_FORMAT, m - M_FORMAT_0),
             m if (M_QUALITY_0..M_QUALITY_0 + 3).contains(&m) => set(cx, id::REC_QUALITY, m - M_QUALITY_0),
             m if (M_VOX_0..M_VOX_0 + 4).contains(&m) => set(cx, id::REC_VOX, m - M_VOX_0),
@@ -479,7 +471,6 @@ impl<S: Services + ?Sized> Screen<S> for RecorderScreen {
                     out.toggle(M_LOWCUT, l.get(Str::LowCut), svc.setting(id::REC_LOWCUT) != 0);
                     return;
                 }
-                out.sub(M_SOURCE, l.get(Str::RecSource));
                 out.sub(M_FORMAT, l.get(Str::RecFormat));
                 out.sub(M_QUALITY, l.get(Str::Quality));
                 out.toggle(M_AUTO_GAIN, l.get(Str::AutoGain), svc.setting(id::REC_GAIN_MODE) != 0);
@@ -488,16 +479,6 @@ impl<S: Services + ?Sized> Screen<S> for RecorderScreen {
                 out.toggle(M_MONITOR, l.get(Str::Monitor), svc.setting(id::REC_MONITOR) != 0);
                 out.toggle(M_LOWCUT, l.get(Str::LowCut), svc.setting(id::REC_LOWCUT) != 0);
                 out.action(M_LIST, l.get(Str::RecordingsDots));
-            }
-            Some(M_SOURCE) => {
-                out.title(l.get(Str::RecSource));
-                for (i, (_, s)) in SOURCES.iter().enumerate() {
-                    out.radio(
-                        M_SOURCE_0 + u16::try_from(i).unwrap_or(0),
-                        l.get(*s),
-                        cur(id::REC_SOURCE) == i,
-                    );
-                }
             }
             Some(M_FORMAT) => {
                 out.title(l.get(Str::RecFormat));
