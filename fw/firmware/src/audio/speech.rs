@@ -19,7 +19,7 @@ use orpheus_tts::mix::{self, Mixer, Source};
 
 use crate::speech::{
     ALONE, DUCK, LATE, RT_WAKER, RT_WANTED, RingSource, T_PLAYED_CRC, T_PLAYED_N, T_PLAYED_ZERO, T_POST_CRC,
-    T_POST_N, T_POST_ZERO, TAP, tap, tap_add, tap_reset,
+    T_POST_N, T_POST_ZERO, TAP, TAP_ON, tap, tap_add, tap_reset,
 };
 
 /// Frames written before the alone DAC starts (32 ms at 16 kHz).
@@ -128,6 +128,9 @@ fn clear_ahead(rt: &mut Rt) {
 /// back from the ring before anything writes their slots again (the
 /// writer, [`clear_ahead`]): what it played.
 fn tap_played(r: orpheus_audio::pcm::Reading) {
+    if !TAP_ON.load(Ordering::Relaxed) {
+        return;
+    }
     let upto = r.played.wrapping_mul(HALF as u32).wrapping_add(r.at);
     let post = TAP[T_POST_N].load(Ordering::Relaxed);
     let mut f = TAP[T_PLAYED_N].load(Ordering::Relaxed);

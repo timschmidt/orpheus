@@ -134,8 +134,11 @@ pub(crate) fn gains() -> Gains {
 /// say -- -r 16000 -m --crc N TEXT`'s runs for the same text after a
 /// start with the reader off; played equals post since the fix of
 /// `Book::stale_span` (before it, ≈ 58 % of the speech frames played as
-/// silence).
+/// silence). Counted only from the first `ui say` on ([`TAP_ON`]): the
+/// CRCs cost ≈ 100 cycles a sample each.
 pub(crate) static TAP: [AtomicU32; 8] = [const { AtomicU32::new(0) }; 8];
+/// The tap counts (set by `ui say` until the next start).
+pub(crate) static TAP_ON: AtomicBool = AtomicBool::new(false);
 pub(crate) const T_PRE_N: usize = 0;
 pub(crate) const T_PRE_CRC: usize = 1;
 pub(crate) const T_POST_N: usize = 2;
@@ -146,11 +149,17 @@ pub(crate) const T_POST_ZERO: usize = 6;
 pub(crate) const T_PLAYED_ZERO: usize = 7;
 
 pub(crate) fn tap_add(i: usize, v: u32) {
+    if !TAP_ON.load(Ordering::Relaxed) {
+        return;
+    }
     TAP[i].store(TAP[i].load(Ordering::Relaxed).wrapping_add(v), Ordering::Relaxed);
 }
 
 /// One sample into a tap's count and CRC.
 pub(crate) fn tap(n: usize, crc: usize, v: i16) {
+    if !TAP_ON.load(Ordering::Relaxed) {
+        return;
+    }
     tap_add(n, 1);
     let c = orpheus_proto::hash::crc32_update(TAP[crc].load(Ordering::Relaxed), &v.to_le_bytes());
     TAP[crc].store(c, Ordering::Relaxed);
@@ -294,6 +303,7 @@ impl SpeechService for FwSpeech {
 /// Developer `ui say TEXT` (AQ-0b): the text into the queue as the reader
 /// would say it (its settings, the reader on or off).
 pub fn say(text: &str) {
+    TAP_ON.store(true, Ordering::Relaxed);
     FwSpeech.say(text);
 }
 

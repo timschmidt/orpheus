@@ -120,6 +120,8 @@ then passed with it).
 | AQ-0: clicks in playback — the main executor counted the RT executor's (the audio task's) time inside its WFE as idle, the governor never raised the clock, a FLAC underran ten times a second at Base while `dev stats` said 74 % idle | 11-28 | AQ-0 | `orpheus-power` `governor::tests::regress_rt_executor_counted_as_idle`; on the player `status` `underruns=0` for the demo card's FLACs | new |
 | AQ-0: FLAC underran ≈ 30 times in its first seconds at Base before the governor's once-a-second steps raised the clock | 11-28 | AQ-0 | `orpheus-power` `governor::tests::regress_flac_underran_at_base_before_the_governor_rose` | new |
 | TTS-3b: the default image did not link again ("need 33 groups of 16 KiB (20 + 13)") for one 1,112 B cold section while four constants' groups had 1.9–3.9 KB free (only the emptiest was shared) | 11-28 | TTS-3b | `xtask` `pagelink::tests::regress_cold_code_needed_a_group_with_room_in_several` | new |
+| AQ-0b: ticks ≈ 10 a second in a tone and in music, none in silence, `underruns=0` — the DAC FIFO's DMA width (32-bit) did not match the channel's 16-bit writes; the FIFO overflowed, ≈ 43 frames a second dropped | 11-28 | AQ-0b | `atj2157-pac` `dac::tests::regress_dac_fifo_dma_width_did_not_match_the_channel`; on the player journey `dac_pace` (`dac rate` 44,090–44,109 Hz; 44,142 before) | new, R |
+| AQ-0b: speech alone "too choppy to discern words" with `late=0` — the card task silenced the rest of the PCM half the DMA was playing (≈ 58 % of the speech) | 11-28 | AQ-0b | `orpheus-audio` `pcm::tests::regress_speech_alone_cleared_the_half_being_played`; on the player journey `speech_tap` (`tapok=1`: played = written, CRC) | new, R |
 
 ## Test-infrastructure fixes (no `regress_` test needed)
 

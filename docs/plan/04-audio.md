@@ -120,6 +120,20 @@ must add what the port left out, from docs/hw/audio.md: power-down with the
 matching pop-free ramp, mute, hardware volume, the complete rate table, and
 24-bit transfers if the FIFO format allows them.
 
+**FIFO DMA width (AQ-0b, 2026-11-28).** The port leaves `DAC_FIFOCTL`
+bit 7 (`DACFIFO01_DMAWIDTH`) at 0 (32-bit) while mode `0x00148B00` writes
+16-bit samples. That plays, but the FIFO overflows: the DMA moved 44,142
+frames a second into a DAC that plays 44,100 (its sample counter), ≈ 43
+frames a second lost in bursts — the ≈ 10 ticks a second the owner heard
+in a tone and in music (none in digital silence: dropping zeros is
+inaudible), under any traffic and with the clock held. The vendor sets
+the bit for 16-bit PCM and the datasheet asks for the width to match the
+DMA's; `dac::power_up` sets it (`atj2157_pac::dac::FIFOCTL_DMA_16`,
+`regress_dac_fifo_dma_width_did_not_match_the_channel`). The FIFO never
+starved under card, LCD, pager or USB traffic (01 §9). On-device check:
+journey `dac_pace` (`tone 14`, `dac rate`: 44,090–44,109 frames a
+second).
+
 ### 3.2 Sample rates and width
 
 Native DAC rates are 8, 11.025, 12, 16, 22.05, 24, 32, 44.1 and 48 kHz (both
@@ -806,7 +820,7 @@ voice. **Off by default: it does not fit the code window** (below).
     lowered under it; codecs and synth sources alike;
   * *alone* (idle, paused, the card with USB): the DAC at **16 kHz** on its
     own `PcmOut`, started once 32 ms are written (the first sound does not
-    wait for two halves), the ring cleared one half ahead of the writer (a
+    wait for two halves), the ring cleared up to one half ahead of the writer but never past the DMA (a
     late speech plays silence, not the ring's last lap), stopped once
     played out; never awaited: the idle and paused loops call it and also
     wait on the speech's wake-up (10 ms while it plays). Background work
@@ -838,7 +852,7 @@ voice. **Off by default: it does not fit the code window** (below).
   statics of ≤ 16 KiB cut at block starts (`lexicon::split_points`,
   `Lexicon::new_split`; `regress_lexicon_larger_than_a_rodata_group`).
 * **Observable**: `ui speech` (`speech sounding= alone= queued= ring= vol=
-  music= duck= texts= earcons= stops= dropped= late= rendered= said=TEXT`,
+  music= duck= texts= earcons= stops= dropped= late= rendered= tap= tapok= said=TEXT`; tap: AQ-0b,
   the text cut at 64 bytes); `ui top` ends with `speech=0|1`. The
   simulator player answers `ui speech` the same way. Journey
   `screen_reader` (`needs = "ui speech ~ ^speech sounding="`: skipped on a
@@ -915,6 +929,42 @@ middle of an utterance starting with ≥ 512 samples (32 ms) in the ring,
 and the slowest batch (the first of a text, its words converted with the
 music's lines in the cache) 205 ms (246 ms before). Open: a pre-roll or
 a faster first batch for those joins.
+
+**As built (AQ-0b, 2026-11-28, on the player): the speech reaches the DAC
+as rendered.** The owner still heard the speech alone "too choppy to
+discern words" after TTS-3b, with `late=0`. Two faults below the speech
+ring, neither visible to its counters:
+
+* **The alone output silenced the half being played.** `clear_ahead`
+  zeroed "one half ahead of the writer" so that a late speech plays
+  silence. The writer is normally two halves ahead of the DMA (the speech
+  renders far faster than 16 kHz), so that half was the one the DMA was
+  playing: at each top-up after a half boundary the rest of the playing
+  half (64–96 ms of every 96 ms) went out as silence. Now the span ends at
+  the DMA's place one lap on (`orpheus_audio::pcm::Book::stale_span`,
+  `regress_speech_alone_cleared_the_half_being_played`).
+* **The DAC FIFO dropped ≈ 16 frames a second at 16 kHz** (≈ 43 at
+  44.1 kHz: the music's ticks): its DMA width was left at 32 bits while
+  the channel writes 16-bit samples (§3.1; 01 §9 "Answered … by AQ-0b").
+* **Proof, sample for sample** (the `ui speech` tap, `tap=` and `tapok=`;
+  `ui say TEXT` speaks a text without the reader): the samples the card
+  task takes from the speech ring (pre-mixer), what the mixer writes to
+  the PCM ring (post-mixer) and what the DMA fetched (read back from the
+  ring before anything reuses the slots) are counted and CRC-32'd. For
+  "The quick brown fox jumps over the lazy dog." (53,104 samples) after a
+  start with the reader off, the player's pre and post CRCs equal
+  `cargo run -p orpheus-tts --example say -- -r 16000 -m --crc 3 TEXT`'s
+  runs 0, 1, 2 (`f85ab559`, `6303bcb1`, `3c43cd17`: one speaker, three
+  utterances; the flutter phases carry over, so run k matches the k-th
+  utterance since the start). Before the fix the played CRC differed and
+  41,757 of the 53,104 frames played were zero against 10,894 written
+  (≈ 58 % of the speech silenced; 37,336 frames cleared before the DMA
+  reached them); after it, played = post, zeros equal. With the reader's
+  own utterances ("Home. Music, button, 1 of 13", "Files, button, 2 of
+  13") `tapok=1`; a key that cuts the speech takes frames back, so the
+  tap differs then by design. Journey `speech_tap`. Over music the speech
+  goes through the resampler and mixer into the music's blocks; that path
+  had no clearing and is not tapped (its joins are TTS-3b's open item).
 
 ## 9. Synthesis and MIDI (M17; owner's requirement 2026-11-25)
 

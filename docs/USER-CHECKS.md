@@ -296,6 +296,25 @@ same voice rendered on the host "sounded great" (check 34): the damage is
 on the way to the ear, probably the same cause as check 40's ticks (the
 DAC starving while other bus masters work). Follow-up: AQ-0b.
 
+**AQ-0b (2026-11-28): two causes found and fixed; please listen again.**
+(1) With nothing else playing, the player silenced most of every 96 ms
+of speech before it reached the DAC: the part that clears old samples
+ahead of the speech cleared the stretch being played (measured: 58 % of
+the frames of a test sentence played as silence; `late=0` could not see
+it). (2) The DAC dropped about 16 samples a second at the speech's rate
+(the same fault as check 40's ticks). Now the speech the DAC plays is,
+sample for sample, the speech rendered on the computer (the same CRC as
+the host for the same sentence). On the lead's build from AQ-0b, with
+headphones: hold **Back + Menu** 2 s on Home, move through Home,
+Settings › Accessibility and Files, hold **Back + OK** 2 s (time and
+battery); then the same over *01 Aria (complete)*.
+
+Expect: alone, every word whole and the sentences smooth, as the example
+WAVs of check 34. Over music the words should be whole too; a short pause
+may still come between the tone and the first word or between two
+announcements (TTS-3b's open item, unchanged). Report: alone, choppy or
+smooth? Over music, any break inside a word?
+
 ## 40. Clicks in playback: what is left, A/B (AQ-0, 2026-11-28)
 
 Found and fixed on the player: FLAC played at the lowest clock and ran
@@ -349,3 +368,29 @@ not the ring wrap. Earlier suspect: the PCM ring →
 DMA → DAC hand-over (the ring wraps ≈ 14 times a second at 44.1 kHz
 stereo 16-bit: a dropped, repeated or zeroed sample block at the wrap or
 at each half's reload would tick at about this rate). Follow-up: AQ-0b.
+
+**AQ-0b (2026-11-28): cause found and fixed; please listen again.** Not
+the bus traffic and not the ring: the DAC's input buffer (32 samples) was
+set up for 32-bit transfers while Orpheus sends 16-bit ones (the stock
+firmware sets it to 16-bit; the Rockbox port does not). It played, but the
+buffer overflowed and about 43 samples a second were thrown away in small
+groups — a tick each time in a tone, nothing audible in digital silence.
+Measured on the player: the DMA delivered 44,142 frames a second into a
+DAC that plays 44,100; with the setting right, 44,099–44,100, also with
+card reads, screen redraws, paging and USB transfers at the same time. On
+the lead's build from AQ-0b, with headphones, at your usual volume:
+
+1. `playdir /.orpheus/test/aq0/tone1k.wav` (20 s, 1 kHz at −20 dBFS):
+   a clean steady tone, **no ticks** (before: ≈ 10 a second).
+2. Files › Music › Bach › Goldberg Variations › *05 Variatio 4* and
+   *01 Aria (complete)*: no clicks; move through a few screens while it
+   plays (screen redraws, card reads) — still none.
+3. The setting changes how the samples enter the DAC, so please also say
+   whether music is **as loud as before** and **left and right are not
+   swapped** (a recording you know with an instrument clearly on one side
+   is best), and whether the hiss in `silence.wav` is unchanged.
+4. Optional, if any tick is left: does it come with something you do
+   (a key, a screen change) or by itself, and how often?
+
+Report per step: ticks yes/no (how often), loudness and sides as before
+or not.
