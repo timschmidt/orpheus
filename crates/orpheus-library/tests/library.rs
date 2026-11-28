@@ -775,3 +775,75 @@ fn figures() {
         }
     }
 }
+
+/// UI-5e: the canonical song index. Every track of a random card is found
+/// by its artist (the album artist when it has none) and title, also
+/// spelt in another case with other punctuation; a remix is another song;
+/// the journal adds a song the library has not scanned yet and a removal
+/// in it cancels the library's row; without a library only the journal
+/// answers; the next build empties the journal.
+#[test]
+fn find_song_by_normalised_names_and_the_journal() {
+    use orpheus_library::journal::{self, Row};
+    use orpheus_library::{Storage, find_song, flags, song};
+    let mut r = Rng(0x50_4E47);
+    let mut card = random_card(&mut r, 300);
+    let mut s = MemStore::new();
+    let l = build(&mut s, &mut card, cfg());
+    let model = model(&card, SERIAL, 16);
+    let mut checked = 0;
+    for t in &model {
+        let artist = if t.artist.is_empty() { &t.aa } else { &t.artist };
+        if song::is_empty(&t.title) {
+            continue;
+        }
+        let shout = format!("{}!", t.title.to_uppercase());
+        let found = find_song(Some(&l), &mut s, &artist.to_lowercase(), &shout).unwrap();
+        let f = found.unwrap_or_else(|| {
+            let id = l.find(&mut s, orpheus_fs::Locator { dir: t.r.dir, index: t.r.index }).unwrap();
+            let tr = id.map(|id| l.track(&mut s, id).unwrap());
+            let names = tr.map(|tr| {
+                (text(&l, &mut s, tr.artist), text(&l, &mut s, tr.title), text(&l, &mut s, tr.album_artist))
+            });
+            panic!("{artist} – {} not found: {names:?}", t.title)
+        });
+        // The same song (it may be another copy of it).
+        let m = model.iter().find(|m| (m.r.dir, m.r.index) == (f.loc.dir, f.loc.index)).unwrap();
+        let ma = if m.artist.is_empty() { &m.aa } else { &m.artist };
+        assert!(song::same(ma, &m.title, artist, &t.title));
+        assert!(f.id.is_some() && !f.partial());
+        let remix = format!("{} (Remix)", t.title);
+        if !model.iter().any(|m| song::same_name(&m.title, &remix)) {
+            assert_eq!(find_song(Some(&l), &mut s, artist, &remix).unwrap(), None);
+        }
+        checked += 1;
+    }
+    assert!(checked > 200, "{checked}");
+    // Taped since the scan: in the journal only.
+    let loc = orpheus_fs::Locator { dir: 0x7777, index: 5 };
+    assert_eq!(find_song(Some(&l), &mut s, "Radio Artist", "New Song").unwrap(), None);
+    let row =
+        Row { flags: flags::PARTIAL, track: 3, ..Row::add(loc, 42, "Radio Artist", "New Song", "Tape") };
+    journal::append(&mut s, &row).unwrap();
+    let f = find_song(Some(&l), &mut s, "radio artist", "new song").unwrap().unwrap();
+    assert_eq!((f.loc, f.id, f.track, f.partial()), (loc, None, 3, true));
+    // No library yet: the journal alone.
+    assert_eq!(find_song(None, &mut s, "Radio Artist", "New Song").unwrap().map(|f| f.loc), Some(loc));
+    // Deleted in Files: the removal cancels it, and a library row too.
+    journal::append(&mut s, &Row::remove(loc, 42)).unwrap();
+    assert_eq!(find_song(Some(&l), &mut s, "Radio Artist", "New Song").unwrap(), None);
+    let t = model.iter().find(|t| !song::is_empty(&t.title) && !t.artist.is_empty()).unwrap();
+    let lib_loc = orpheus_fs::Locator { dir: t.r.dir, index: t.r.index };
+    let dupes = model.iter().filter(|m| song::same(&m.artist, &m.title, &t.artist, &t.title)).count();
+    journal::append(&mut s, &Row::remove(lib_loc, t.r.name_hash)).unwrap();
+    let after = find_song(Some(&l), &mut s, &t.artist, &t.title).unwrap();
+    if dupes == 1 {
+        assert_eq!(after, None);
+    } else {
+        assert_ne!(after.map(|f| f.loc), Some(lib_loc));
+    }
+    // The next build merges (empties) the journal.
+    let l2 = build(&mut s, &mut card, cfg());
+    assert_eq!(s.len(journal::FILE).unwrap(), None);
+    assert!(find_song(Some(&l2), &mut s, &t.artist, &t.title).unwrap().is_some());
+}

@@ -1,0 +1,25 @@
+[package]
+name = "orpheus-tape"
+description = "Radio mixtapes without hardware: the PCM ring on the card, songs split and named from RDS and level, the duplicate rule against the library, names, tags, playlists (05 §7.3.1, UI-5e)"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+publish = false
+
+[dependencies]
+orpheus-fs = { path = "../orpheus-fs" }
+orpheus-library = { path = "../orpheus-library" }
+orpheus-player = { path = "../orpheus-player" }
+orpheus-rec = { path = "../orpheus-rec" }
+
+[dev-dependencies]
+orpheus-fs = { path = "../orpheus-fs", features = ["std"] }
+orpheus-audio = { path = "../orpheus-audio" }
+orpheus-codec-flac = { path = "../codecs/flac" }
+orpheus-codec-wav = { path = "../codecs/wav" }
+orpheus-index = { path = "../orpheus-index" }
+orpheus-meta = { path = "../orpheus-meta" }
+
+[lints]
+workspace = true

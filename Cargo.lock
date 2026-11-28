@@ -1301,6 +1301,21 @@ dependencies = [
 ]
 
 [[package]]
+name = "orpheus-tape"
+version = "0.1.0"
+dependencies = [
+ "orpheus-audio",
+ "orpheus-codec-flac",
+ "orpheus-codec-wav",
+ "orpheus-fs",
+ "orpheus-index",
+ "orpheus-library",
+ "orpheus-meta",
+ "orpheus-player",
+ "orpheus-rec",
+]
+
+[[package]]
 name = "orpheus-tts"
 version = "0.1.0"
 dependencies = [

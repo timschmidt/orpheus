@@ -137,6 +137,9 @@ pub struct Tags {
     pub synced_lyrics: Option<Lyrics>,
     /// Encoder delay/padding from `iTunSMPB`.
     pub gapless: Option<Gapless>,
+    /// An incomplete radio recording (05 §7.3.1, UI-5e): `ORPHEUS_PARTIAL=1`
+    /// as a Vorbis comment, an ID3 `TXXX` or an APE item.
+    pub partial: bool,
 }
 
 /// How a key/value pair from Vorbis comments, APE items or `TXXX` frames
@@ -201,6 +204,7 @@ pub(crate) fn apply_key(tags: &mut Tags, key: &[u8], value: &str, fill: bool) {
         b"R128_TRACK_GAIN" => tags.gains.r128_track = r128(value).or(tags.gains.r128_track),
         b"R128_ALBUM_GAIN" => tags.gains.r128_album = r128(value).or(tags.gains.r128_album),
         b"ITUNSMPB" => tags.gapless = itunsmpb(value).or(tags.gapless),
+        b"ORPHEUS_PARTIAL" => tags.partial |= value.trim() == "1",
         _ => {}
     }
 }

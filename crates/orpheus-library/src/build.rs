@@ -184,6 +184,7 @@ enum Js {
     AlbYear,
     AlbName,
     GAlbYear,
+    SongKey,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -194,7 +195,7 @@ enum Stage {
     Finish,
 }
 
-const PLAN: [Stage; 22] = [
+const PLAN: [Stage; 23] = [
     Stage::Scan,
     Stage::Sort(Js::Dirs),
     Stage::Sort(Js::Strings),
@@ -204,6 +205,7 @@ const PLAN: [Stage; 22] = [
     Stage::Sort(Js::Genre),
     Stage::Sort(Js::Recent),
     Stage::Sort(Js::ByLoc),
+    Stage::Sort(Js::SongKey),
     Stage::Copy(T_TART, Sec::Artists),
     Stage::Copy(T_TALB, Sec::Albums),
     Stage::Copy(T_GGEN, Sec::Genres),
@@ -247,13 +249,14 @@ impl Js {
             Js::AlbYear => [S(Sec::AlbYear), N, N, N, N],
             Js::AlbName => [S(Sec::AlbName), T(T_ALET), N, N, N],
             Js::GAlbYear => [S(Sec::GAlbYear), N, N, N, N],
+            Js::SongKey => [S(Sec::SongKey), N, N, N, N],
         }
     }
 
     fn input(self) -> (Src, Option<Src>) {
         match self {
             Js::Dirs => (Src::Tmp(T_DIRS), None),
-            Js::Strings => (Src::Sec(Sec::Cat), None),
+            Js::Strings | Js::SongKey => (Src::Sec(Sec::Cat), None),
             Js::Join => (Src::Tmp(T_JOIN), None),
             Js::Tracks => (Src::Sec(Sec::Cat), Some(Src::Tmp(T_JSORT))),
             Js::Songs | Js::Genre | Js::Recent | Js::ByLoc => (Src::Sec(Sec::Trk), None),
@@ -266,7 +269,7 @@ impl Js {
     fn rec(self) -> usize {
         match self {
             Js::Dirs => DIR_ROW,
-            Js::Strings | Js::Tracks => 0,
+            Js::Strings | Js::Tracks | Js::SongKey => 0,
             Js::Join => JOIN_REC,
             Js::Songs | Js::Genre | Js::Recent | Js::ByLoc => TRK_ROW,
             Js::AlbYear | Js::AlbName | Js::GAlbYear => GRP_ROW,
@@ -279,7 +282,7 @@ impl Js {
             Js::Strings => str_cmp,
             Js::Join => pre::<5>,
             Js::Tracks => pre::<24>,
-            Js::Songs => pre::<16>,
+            Js::Songs | Js::SongKey => pre::<16>,
             Js::Genre | Js::Recent => pre::<8>,
             Js::ByLoc => pre::<12>,
             Js::AlbYear | Js::AlbName | Js::GAlbYear => pre::<14>,
@@ -1069,6 +1072,8 @@ impl Run<'_> {
             store.remove(t)?;
         }
         store.remove(SLOTS[usize::from(1 - st.slot)])?;
+        // The scan saw the files the journal recorded: it is merged.
+        crate::journal::clear(store)?;
         st.stage += 1;
         Ok(Progress::Done(Library::from_parts(file, st.slot, &st.hdr)))
     }
@@ -1276,6 +1281,9 @@ where
     if info.truncated {
         fl |= flags::TRUNCATED;
     }
+    if tags.partial {
+        fl |= flags::PARTIAL;
+    }
     let stem = name.rsplit_once('.').map_or(name, |(s, _)| s);
     let title = if tags.title.is_empty() {
         fl |= flags::TITLE_FROM_NAME;
@@ -1454,6 +1462,19 @@ fn feed<S: Storage>(
             wr32(&mut it, 52, f.mtime);
             56
         }
+        Js::SongKey => {
+            let f = cat_fields(rec);
+            let artist = if f[cat::ARTIST].is_empty() { f[cat::ALBUM_ARTIST] } else { f[cat::ARTIST] };
+            fn utf(b: &[u8]) -> &str {
+                core::str::from_utf8(b).unwrap_or("")
+            }
+            let key = crate::song::key(utf(artist), utf(f[cat::TITLE]));
+            let fx = CatFixed::decode(rec);
+            it[..8].copy_from_slice(&key.to_be_bytes());
+            be(&mut it, 8, fx.loc.dir);
+            be(&mut it, 12, fx.loc.index);
+            16
+        }
         Js::Songs => {
             be(&mut it, 0, rd32(rec, trk::TITLE));
             be(&mut it, 4, rd32(rec, trk::ALBUM_ROW));
@@ -1566,7 +1587,7 @@ fn drain<S: Storage>(
     let le = |v: u32| v.to_le_bytes();
     match js {
         Js::Dirs => sj.outs[0].put(store, r.b[0], &item[4..4 + DIR_ROW])?,
-        Js::Join => sj.outs[0].put(store, r.b[0], item)?,
+        Js::Join | Js::SongKey => sj.outs[0].put(store, r.b[0], item)?,
         Js::Songs | Js::Recent | Js::ByLoc | Js::AlbYear | Js::GAlbYear | Js::AlbName => {
             let idx = match js {
                 Js::Songs => be32(item, 12),

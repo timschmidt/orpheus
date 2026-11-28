@@ -76,7 +76,9 @@ pub mod card;
 mod collate;
 pub mod format;
 mod io;
+pub mod journal;
 mod query;
+pub mod song;
 
 pub use build::{Builder, Config, MIN_SCRATCH, Progress, ScanStats, Suspended};
 pub use collate::{sort_name, strip_article};
@@ -84,7 +86,7 @@ pub use format::{GRP_ROW, Kind, StrRef, TRK_ROW, VERSION};
 pub use orpheus_index::{DirSource, Error, FileName, Signature, SrcEntry, Storage};
 pub use orpheus_meta::window::Budget;
 pub use orpheus_player::TrackRef;
-pub use query::{FindStep, Item, ItemKind, Library, List, SampleStep, Track};
+pub use query::{FindStep, Item, ItemKind, Library, List, SampleStep, Song, Track, find_song};
 
 use orpheus_fs::Locator;
 
@@ -251,4 +253,7 @@ pub mod flags {
     pub const TRUNCATED: u8 = 4;
     /// No track tag: the number leading the file name.
     pub const TRACK_FROM_NAME: u8 = 8;
+    /// An incomplete radio recording (`ORPHEUS_PARTIAL=1`, 05 §7.3.1): a
+    /// complete copy of the song replaces it.
+    pub const PARTIAL: u8 = 16;
 }
