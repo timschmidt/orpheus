@@ -18,7 +18,7 @@ use core::sync::atomic::Ordering;
 use orpheus_tts::mix::{self, Mixer, Source};
 
 use crate::speech::{
-    ALONE, DUCK, LATE, OLD_CLEAR, RT_WAKER, RT_WANTED, RingSource, T_CLOB, T_PLAYED_CRC, T_PLAYED_N, T_PLAYED_ZERO, T_POST_CRC,
+    ALONE, DUCK, LATE, RT_WAKER, RT_WANTED, RingSource, T_PLAYED_CRC, T_PLAYED_N, T_PLAYED_ZERO, T_POST_CRC,
     T_POST_N, T_POST_ZERO, TAP, tap, tap_add, tap_reset,
 };
 
@@ -87,10 +87,6 @@ pub(super) fn mix_i32(s: &mut [i32], n: usize, ch: usize) {
     DUCK.store(rt.mix.music_gain(), Ordering::Relaxed);
 }
 
-fn abs(out: &PcmOut) -> u32 {
-    out.book.written.wrapping_mul(HALF as u32).wrapping_add(out.book.fill)
-}
-
 fn ring_at(a: u32) -> *mut u32 {
     (PCM_ADDR as *mut u32).wrapping_add(a as usize % PCM_FRAMES)
 }
@@ -113,21 +109,7 @@ fn clear_ahead(rt: &mut Rt) {
     if rt.out.running {
         tap_played(r);
     }
-    let (mut c, to) = if OLD_CLEAR.load(Ordering::Relaxed) {
-        // AQ-0b diagnostic: the span before the fix, and the frames of it
-        // the DMA had still to play (`ui speech` `clob=`).
-        let a = abs(&rt.out);
-        let from = if rt.clear_to.wrapping_sub(a) as i32 > 0 { rt.clear_to } else { a };
-        let to = a.wrapping_add(HALF as u32);
-        let lap = r.played.wrapping_mul(HALF as u32).wrapping_add(r.at).wrapping_add(PCM_FRAMES as u32);
-        if to.wrapping_sub(lap) as i32 > 0 && to.wrapping_sub(from) as i32 > 0 {
-            let first = if from.wrapping_sub(lap) as i32 > 0 { from } else { lap };
-            tap_add(T_CLOB, to.wrapping_sub(first));
-        }
-        (from, to)
-    } else {
-        rt.out.book.stale_span(r, rt.clear_to)
-    };
+    let (mut c, to) = rt.out.book.stale_span(r, rt.clear_to);
     if to.wrapping_sub(c) as i32 <= 0 {
         return;
     }
@@ -170,7 +152,7 @@ fn hush(rt: &mut Rt) {
     if back == 0 {
         return;
     }
-    let a = abs(out);
+    let a = out.book.abs();
     for k in 0..back {
         // SAFETY: frames the DMA has not reached (beyond the margin).
         unsafe {
@@ -260,12 +242,12 @@ pub(super) fn alone() -> bool {
                 LATE.fetch_add(1, Ordering::Relaxed);
             }
         }
-        if !rt.out.running && abs(&rt.out) >= START {
+        if !rt.out.running && rt.out.book.abs() >= START {
             rt.out.start();
         }
     }
     if !rt.out.running {
-        if abs(&rt.out) == 0 {
+        if rt.out.book.abs() == 0 {
             end_alone();
             return false;
         }

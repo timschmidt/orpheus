@@ -225,6 +225,9 @@ symbols = [
     "*::status_reply::*",
     "firmware::usbdev::prof_command",
     "firmware::usbdev::boot_status_reply",
+    # AQ-0b's on-device checks (suite `dac_pace`, `speech_tap`).
+    "firmware::usbdev::dac_rate",
+    "firmware::speech::say",
     "firmware::ui::top_reply",
     "firmware::ui::session_reply",
     "firmware::ui::settings_command",

@@ -50,8 +50,7 @@ mod speech {
         false
     }
 
-    /// AQ-0b diagnostics (developer `speech old-clear`, `ui say`).
-    pub static OLD_CLEAR: core::sync::atomic::AtomicBool = core::sync::atomic::AtomicBool::new(false);
+    /// Developer `ui say` (AQ-0b) in a build without speech.
     pub fn say(_: &str) {}
 
     /// Developer `ui speech` in a build without it.

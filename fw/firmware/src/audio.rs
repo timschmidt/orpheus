@@ -912,10 +912,6 @@ static PLAYED: AtomicU32 = AtomicU32::new(0);
 /// furthest behind), at half boundaries and at the loop's chore checks.
 static HEAD_MIN: core::sync::atomic::AtomicI32 = core::sync::atomic::AtomicI32::new(i32::MAX);
 
-/// AQ-0b A/B (developer `dac single on|off`): the DAC DMA in single
-/// transfers instead of bursts of 8 from its next start.
-pub static DAC_SINGLE: AtomicBool = AtomicBool::new(false);
-
 /// Frames the DAC's DMA has fetched since it started (halves · `HALF` +
 /// its place; AQ-0b `dac probe`, `dac rate`).
 #[must_use]
@@ -1156,13 +1152,7 @@ impl PcmOut {
         PLAYED.store(0, Ordering::Release);
         // SAFETY: channel 5 belongs to this module.
         let ch = unsafe { DmaCh::steal(DAC_CH) };
-        let single = if DAC_SINGLE.load(Ordering::Relaxed) { dma::mode::SINGLE } else { 0 };
-        ch.start(
-            dac::DMA_MODE_S16 | dma::mode::RELOAD | single,
-            PCM_ADDR,
-            dac::FIFO0_ADDR,
-            (PCM_FRAMES * 4) as u32,
-        );
+        ch.start(dac::DMA_MODE_S16 | dma::mode::RELOAD, PCM_ADDR, dac::FIFO0_ADDR, (PCM_FRAMES * 4) as u32);
         self.running = true;
     }
 

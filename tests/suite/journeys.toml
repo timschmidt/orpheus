@@ -639,6 +639,33 @@ expect-screen:Home
 # nothing may be sent meanwhile). Format card has no journey: it erases
 # the card (a lead/owner check, never automatic).
 [[journey]]
+name = "dac_pace"
+about = "AQ-0b: the DAC DMA moves what the DAC plays. A tone from RAM (`tone 14`, no card I/O), the DMA's frames over ≈ 8 s: 44,090–44,109 a second (the DAC's own sample counter says 44,100). With the FIFO's DMA width not matching the channel (before AQ-0b) it read 44,142: ≈ 43 frames a second dropped at the full FIFO, the owner's ticks"
+script = """
+expect-screen:Home shot:home
+cmd: stop
+cmd: tone 14
+dev: wait:2500
+cmd: dac rate ~ ^rate us=
+dev: wait:8000
+cmd: dac rate ~ hz=(4409\\d|4410\\d)$
+cmd: stop
+dev: wait:1000
+"""
+
+[[journey]]
+name = "speech_tap"
+about = "AQ-0b: speech alone reaches the DAC's DMA as the mixer wrote it. `ui say` a sentence (the reader need not be on), then `ui speech`: the frames the DMA played, read back from the PCM ring, equal what the mixer wrote (tapok=1: count and CRC); before AQ-0b the card task silenced the rest of the half being played (≈ 58 % of the speech, the owner's \"too choppy\"). Needs a build with feature speech"
+needs = "ui speech ~ ^speech sounding="
+script = """
+expect-screen:Home shot:home
+cmd: stop
+cmd: ui say The quick brown fox jumps over the lazy dog.
+dev: wait:5000
+cmd: ui speech ~ late=0 .*tapok=1
+"""
+
+[[journey]]
 name = "storage"
 about = "Settings › Storage › Check card (read-only; the result dialog, counts masked) and System › Diagnostics (values masked)"
 card = true

@@ -316,25 +316,10 @@ impl Target for Fw {
             atj2157_hal::dac::vendor_bias(data == b"dac vendor");
             return true;
         }
-        // AQ-0b: the DAC FIFO's level and the DMA's pace (`dac_probe`).
-        if let Some(ms) = data.strip_prefix(b"dac probe ") {
-            dac_probe(ms.iter().filter(|d| d.is_ascii_digit()).fold(0, |n, d| n * 10 + u32::from(d - b'0')));
-            return true;
-        }
-        if data == b"dac width 16" || data == b"dac width 32" {
-            atj2157_hal::dac::set_dma_width16(data.ends_with(b"16"));
-            return true;
-        }
-        if data == b"dac single on" || data == b"dac single off" {
-            crate::audio::DAC_SINGLE.store(data.ends_with(b"on"), Ordering::Relaxed);
-            return true;
-        }
+        // AQ-0b: the DAC DMA's pace (suite `dac_pace`) and a text to the
+        // speech voice (suite `speech_tap`).
         if data == b"dac rate" {
             dac_rate();
-            return true;
-        }
-        if data == b"speech old-clear on" || data == b"speech old-clear off" {
-            crate::speech::OLD_CLEAR.store(data.ends_with(b"on"), Ordering::Relaxed);
             return true;
         }
         if let Some(t) = data.strip_prefix(b"ui say ") {
@@ -465,99 +450,12 @@ impl Target for Fw {
     }
 }
 
-/// `prof pc on|burst [PERIOD_US]`, `prof faults on|burst`, `prof off` (also
-/// `prof pc off`, `prof faults off`), `prof status`. The reply is always
-/// the status line (`orpheus_proto::prof` describes the block the host
-/// reads afterwards): `prof: pc on n=12/500 seen=96 shift=3 period=1000us
-/// t=812ms` / `prof: refused (running)` / `prof: off`.
-/// AQ-0b `dac probe MS` (thread mode, the USB task busy for `MS` ms, at
-/// most 2 s): `DAC_FIFOSTA`'s free pairs read about once a µs
-/// (`delay::pause` between reads, leaving the bus to the DMAs), and the
-/// DAC DMA's frames, `DAC_FIFO0_CNT`'s pairs and the time over the window:
-/// `probe us=… frames=… cnt=… n=… hist=h0,…,h16 low=… lowest=…us
-/// gap=…us gaps=… ev=t:busy:free …` — `hist` counts reads by free pairs
-/// (16 = the FIFO empty), `low` the times the FIFO went to ≤ 1 pair left,
-/// `lowest` the longest of those, `gap` the longest time between two reads
-/// (the probe preempted: pager, RT executor), `gaps` those over 100 µs, `ev`
-/// the first eight low points: µs into the window, the DMA channels busy
-/// then (bit n: channel n), free pairs.
-#[inline(never)]
-fn dac_probe(ms: u32) {
-    use atj2157_hal::{dac, delay, dma};
-    let ms = ms.clamp(1, 2000);
-    let mut hist = [0u32; 17];
-    let mut ev = [(0u32, 0u32, 0u32); 8];
-    let (mut nev, mut low, mut lowest, mut gap, mut gaps) = (0usize, 0u32, 0u32, 0u32, 0u32);
-    let mut low_at: Option<u32> = None;
-    let mut c_last = dac::fifo_count();
-    let mut cnt = 0u32;
-    let f0 = crate::audio::dma_frames();
-    let t0 = time::now_us_raw();
-    let mut last = t0;
-    let mut n = 0u32;
-    let (mut full, mut er) = (0u32, 0u32);
-    dac::fifo_clear_flags();
-    loop {
-        let t = time::now_us_raw();
-        if t.wrapping_sub(t0) >= ms * 1000 {
-            break;
-        }
-        let d = t.wrapping_sub(last);
-        gap = gap.max(d);
-        gaps += u32::from(d > 100);
-        last = t;
-        let st = dac::fifo_status();
-        full += (st >> 6) & 1;
-        if st & 0x100 != 0 {
-            er += 1;
-            dac::fifo_clear_flags();
-        }
-        let free = (st & 0x1F).min(16);
-        if let Some(h) = hist.get_mut(free as usize) {
-            *h += 1;
-        }
-        n += 1;
-        let c = dac::fifo_count();
-        cnt = cnt.wrapping_add(c.wrapping_sub(c_last) & 0xFFFF);
-        c_last = c;
-        if free >= 15 {
-            if low_at.is_none() {
-                low_at = Some(t);
-                low += 1;
-                if let Some(e) = ev.get_mut(nev) {
-                    *e = (t.wrapping_sub(t0), dma::busy_mask(), free);
-                    nev += 1;
-                }
-            }
-        } else if let Some(a) = low_at.take() {
-            lowest = lowest.max(t.wrapping_sub(a));
-        }
-        delay::pause();
-    }
-    let us = time::now_us_raw().wrapping_sub(t0);
-    let frames = crate::audio::dma_frames().wrapping_sub(f0);
-    crate::audio::reply(|w| {
-        w.s(b"probe us=").u(u64::from(us)).s(b" frames=").u(u64::from(frames));
-        w.s(b" cnt=").u(u64::from(cnt)).s(b" n=").u(u64::from(n)).s(b" hist=");
-        for (i, h) in hist.iter().enumerate() {
-            if i > 0 {
-                w.s(b",");
-            }
-            w.u(u64::from(*h));
-        }
-        w.s(b" full=").u(u64::from(full)).s(b" er=").u(u64::from(er)).s(b" ctl=").h(dac::fifo_ctl());
-        w.s(b" low=").u(u64::from(low)).s(b" lowest=").u(u64::from(lowest));
-        w.s(b"us gap=").u(u64::from(gap)).s(b"us gaps=").u(u64::from(gaps)).s(b" ev=");
-        for (t, b, f) in ev.iter().take(nev) {
-            w.u(u64::from(*t)).s(b":").h(*b).s(b":").u(u64::from(*f)).s(b" ");
-        }
-    });
-}
-
 /// AQ-0b `dac rate`: the DAC DMA's frames and the time since the last
-/// `dac rate` (`rate us=… frames=…`; the first call starts the window).
-/// Frames short of the DAC's steady pace while other traffic ran are
-/// samples the FIFO did not have: starvation below the PCM ring.
+/// `dac rate`, and their ratio (`rate us=… frames=… hz=…`; the first call
+/// starts the window). The DMA moves exactly what the DAC plays when the
+/// FIFO neither overflows nor starves: 44,099–44,100 Hz at 44.1 kHz on the
+/// player (its sample counter `DAC_FIFO0_CNT` agrees); with the FIFO's DMA
+/// width wrong it read 44,142 (AQ-0b, 01-hardware §9).
 fn dac_rate() {
     use core::sync::atomic::AtomicU32;
     static T0: AtomicU32 = AtomicU32::new(0);
@@ -566,11 +464,17 @@ fn dac_rate() {
     let f = crate::audio::dma_frames();
     let us = t.wrapping_sub(T0.swap(t, Ordering::Relaxed));
     let frames = f.wrapping_sub(F0.swap(f, Ordering::Relaxed));
+    let hz = u64::from(frames) * 1_000_000 / u64::from(us.max(1));
     crate::audio::reply(|w| {
-        w.s(b"rate us=").u(u64::from(us)).s(b" frames=").u(u64::from(frames));
+        w.s(b"rate us=").u(u64::from(us)).s(b" frames=").u(u64::from(frames)).s(b" hz=").u(hz);
     });
 }
 
+/// `prof pc on|burst [PERIOD_US]`, `prof faults on|burst`, `prof off` (also
+/// `prof pc off`, `prof faults off`), `prof status`. The reply is always
+/// the status line (`orpheus_proto::prof` describes the block the host
+/// reads afterwards): `prof: pc on n=12/500 seen=96 shift=3 period=1000us
+/// t=812ms` / `prof: refused (running)` / `prof: off`.
 fn prof_command(cmd: &[u8]) {
     use atj2157_hal::prof;
     use orpheus_proto::prof as p;

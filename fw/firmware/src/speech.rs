@@ -129,12 +129,13 @@ pub(crate) fn gains() -> Gains {
 /// reuses it, the last one up to the DMA's place; `audio/speech.rs`):
 /// count and CRC-32 state (`orpheus_proto::hash::crc32_update` from `!0`
 /// over the 16-bit samples little-endian; the played CRC over the first
-/// `post` frames only), zero samples written and played, and the frames
-/// the old clearing silenced before the DMA played them.
-pub(crate) static TAP: [AtomicU32; 9] = [const { AtomicU32::new(0) }; 9];
-/// AQ-0b diagnostic (developer `speech old-clear on|off`): the card task
-/// clears ahead of the writer as before the fix.
-pub(crate) static OLD_CLEAR: AtomicBool = AtomicBool::new(false);
+/// `post` frames only), zero samples written and played. On the player
+/// (2026-11-28) pre and post equal `cargo run -p orpheus-tts --example
+/// say -- -r 16000 -m --crc N TEXT`'s runs for the same text after a
+/// start with the reader off; played equals post since the fix of
+/// `Book::stale_span` (before it, ≈ 58 % of the speech frames played as
+/// silence).
+pub(crate) static TAP: [AtomicU32; 8] = [const { AtomicU32::new(0) }; 8];
 pub(crate) const T_PRE_N: usize = 0;
 pub(crate) const T_PRE_CRC: usize = 1;
 pub(crate) const T_POST_N: usize = 2;
@@ -143,7 +144,6 @@ pub(crate) const T_PLAYED_N: usize = 4;
 pub(crate) const T_PLAYED_CRC: usize = 5;
 pub(crate) const T_POST_ZERO: usize = 6;
 pub(crate) const T_PLAYED_ZERO: usize = 7;
-pub(crate) const T_CLOB: usize = 8;
 
 pub(crate) fn tap_add(i: usize, v: u32) {
     TAP[i].store(TAP[i].load(Ordering::Relaxed).wrapping_add(v), Ordering::Relaxed);
@@ -159,7 +159,10 @@ pub(crate) fn tap(n: usize, crc: usize, v: i16) {
 /// A new session: every count and CRC afresh.
 pub(crate) fn tap_reset() {
     for (i, t) in TAP.iter().enumerate() {
-        t.store(if matches!(i, T_PRE_CRC | T_POST_CRC | T_PLAYED_CRC) { u32::MAX } else { 0 }, Ordering::Relaxed);
+        t.store(
+            if matches!(i, T_PRE_CRC | T_POST_CRC | T_PLAYED_CRC) { u32::MAX } else { 0 },
+            Ordering::Relaxed,
+        );
     }
 }
 
@@ -352,8 +355,8 @@ pub fn status_reply() {
         ] {
             r.s(k).u(u64::from(v));
         }
-        // AQ-0b: pre n/crc, post n/crc, played n/crc, zeros post/played,
-        // frames the old clearing silenced.
+        // AQ-0b: pre n/crc, post n/crc, played n/crc, zeros post/played
+        // (hex), and whether the DMA played what the mixer wrote.
         r.s(b" tap=");
         for (i, t) in TAP.iter().enumerate() {
             if i > 0 {
@@ -361,6 +364,9 @@ pub fn status_reply() {
             }
             r.h(t.load(Relaxed));
         }
+        let t = |i: usize| TAP[i].load(Relaxed);
+        let ok = t(T_POST_N) > 0 && t(T_PLAYED_N) == t(T_POST_N) && t(T_PLAYED_CRC) == t(T_POST_CRC);
+        r.s(b" tapok=").u(u64::from(ok));
         r.s(b" said=").s(said.as_str().as_bytes());
     });
 }

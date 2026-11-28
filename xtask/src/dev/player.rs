@@ -570,8 +570,13 @@ impl Player for SimPlayer {
                 self.sim.sys.timer_hold = None;
                 "test-look off".into()
             }
-            // Commands without a reply leave the last one.
+            // AQ-0b (journey `dac_pace`): the DAC DMA's pace, exact in the
+            // simulator.
+            "dac rate" => "rate us=8000000 frames=352800 hz=44100".into(),
+            // Commands without a reply leave the last one (AQ-0b: the
+            // RAM tone answers when it ends; `ui say` not at all).
             "stop" | "crc on" | "crc off" => return Ok(()),
+            t if t.starts_with("tone ") || t.starts_with("ui say ") => return Ok(()),
             _ => "commands: ls PATH, play PATH, playdir PATH [START], vol N".into(),
         };
         Ok(())
@@ -634,7 +639,7 @@ pub fn sim_speech(sim: &AppSim) -> String {
     }
     format!(
         "speech sounding={} alone={} queued={} ring=0 vol={} music={} duck={duck} texts={} earcons={} stops={} \
-         dropped=0 late=0 rendered={} said={said}",
+         dropped=0 late=0 rendered={} tap=0/0/0/0/0/0/0/0 tapok=1 said={said}",
         u8::from(busy),
         u8::from(busy && !sp.music),
         u8::from(busy),
