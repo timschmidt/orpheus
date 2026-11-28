@@ -618,8 +618,14 @@ impl Splitter {
 
     fn push(&mut self, c: Closed) {
         if self.qn == QUEUE {
-            // The oldest goes (the deck is far behind).
-            self.q.copy_within(1.., 0);
+            // The deck is far behind: the oldest piece that is no song goes
+            // (a station whose RadioText changes every few seconds makes
+            // many short talk pieces: 19 lost in one 27-minute tape on the
+            // player), else the oldest. The front stays: it may be a song
+            // held for a resumption.
+            let i = (1..self.qn).find(|&i| self.q[i].is_some_and(|q| !q.open.named())).unwrap_or(0);
+            self.q.copy_within(i + 1.., i);
+            self.q[QUEUE - 1] = None;
             self.qn -= 1;
             self.overflow += 1;
         }

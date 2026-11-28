@@ -415,7 +415,9 @@ fn without_a_clock_tapes_are_numbered() {
 /// piece, the splitter's queue (4) filled with short talk pieces and the
 /// next songs were pushed out of it ("Radioactive", "Enjoy The Silence",
 /// "Cruel Summer" never looked at). Now the deck looks at pieces while a
-/// song is extracted (talk is dropped at once) and the queue holds 8.
+/// song is extracted (talk is dropped at once), the queue holds 8 and,
+/// full, lets a talk piece go before a song (the second run: 19 pieces
+/// lost from the queue in 27 minutes).
 #[test]
 fn regress_tape_talk_while_a_song_is_extracted_does_not_push_songs_out() {
     let rate = 16_000;
@@ -427,9 +429,9 @@ fn regress_tape_talk_while_a_song_is_extracted_does_not_push_songs_out() {
     let hold_from = p.frames();
     for (i, title) in ["Second", "Third", "Fourth"].iter().enumerate() {
         // Talk with its RadioText changing: a piece at each change.
-        for _ in 0..4 {
+        for _ in 0..12 {
             p.rtplus(p.frames(), false, "", "", 0);
-            p.talk(4_000);
+            p.talk(2_000);
         }
         p.silence(800, Some(-75.0));
         p.song(title, "B", 60_000, 2_000, 800, i as u32 + 2);
