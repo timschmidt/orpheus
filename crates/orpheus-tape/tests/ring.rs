@@ -26,7 +26,7 @@ impl Stage for VecStage {
 /// radio lost in holes, one ring step 59 s long (`tape: times
 /// ring=…/58936`). A hole in the ring's first pass left the next chunk's
 /// place beyond the file's end; `orpheus-fs` zero-fills such a gap in one
-/// write call, one sector per device write (≈ 20 ms each on the test
+/// write call, one sector per device write (≈ 6 ms each on the test
 /// card), so a hole of seconds took longer than itself to fill and opened
 /// a longer one. Now the ring step fills the gap itself, at most the
 /// scratch buffer per step, and the radio's own chunk follows.

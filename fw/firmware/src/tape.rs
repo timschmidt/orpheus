@@ -58,6 +58,17 @@ macro_rules! t {
     }};
 }
 
+/// As `t!`, as a `&str` (a plain literal would be resident: the log lines'
+/// words took 68 B of SRAM0 and with them a 256-B step of the stack).
+macro_rules! ts {
+    ($s:literal) => {
+        match core::str::from_utf8(t!($s)) {
+            Ok(s) => s,
+            Err(_) => "",
+        }
+    };
+}
+
 /// The stage in the arena.
 struct ArenaStage {
     p: *mut u8,
@@ -313,6 +324,7 @@ struct Bufs {
     live: *mut Live,
     card: *mut Option<TCard>,
     view: *mut crate::fm::TapeView,
+    times: *mut Times,
     enc: &'static mut [i16],
     read: &'static mut [u8],
     out: &'static mut [u8],
@@ -330,7 +342,9 @@ fn carve(arena: &mut [u8]) -> Option<Bufs> {
     let live = align(out + MAX_BLOCK_BYTES, core::mem::align_of::<Live>().max(8));
     let card = align(live + core::mem::size_of::<Live>(), core::mem::align_of::<C>().max(8));
     let view = align(card + core::mem::size_of::<C>(), core::mem::align_of::<crate::fm::TapeView>().max(4));
-    let stage = align(view + core::mem::size_of::<crate::fm::TapeView>(), 4);
+    let times =
+        align(view + core::mem::size_of::<crate::fm::TapeView>(), core::mem::align_of::<Times>().max(4));
+    let stage = align(times + core::mem::size_of::<Times>(), 4);
     let stage_len = len.checked_sub(stage)? / CHUNK * CHUNK;
     if stage_len < STAGE_MIN {
         return None;
@@ -347,6 +361,7 @@ fn carve(arena: &mut [u8]) -> Option<Bufs> {
             live: base.add(live).cast(),
             card: base.add(card).cast(),
             view: base.add(view).cast(),
+            times: base.add(times).cast(),
             enc: core::slice::from_raw_parts_mut(base.add(enc).cast::<i16>(), BUF_SAMPLES),
             read: core::slice::from_raw_parts_mut(base.add(read), READ),
             out: core::slice::from_raw_parts_mut(base.add(out), MAX_BLOCK_BYTES),
@@ -375,7 +390,10 @@ async fn run(
         crate::rec::tape_note(TapeNote::NoCard, "");
         return;
     }
-    times_reset();
+    // SAFETY: an aligned slot for it (`carve`), the tape's until the
+    // pointer is cleared below.
+    unsafe { b.times.write(Times::new()) };
+    TIMES.store(b.times, core::sync::atomic::Ordering::Release);
     crate::rec::tape_begin(khz0);
     crate::rec::tape_set_phase(RecPhase::Waiting);
     let when = crate::rec::stamp();
@@ -394,7 +412,10 @@ async fn run(
         Ok(frames) => frames,
         Err((e, _)) => {
             let mut l = atj2157_hal::log::LineBuf::new();
-            l.push_str("tape: cannot start: ").push_str(end_name(e)).push_str(" want=").push_u32(want as u32);
+            l.push_str(ts!(b"tape: cannot start: "))
+                .push_str(end_name(e))
+                .push_str(ts!(b" want="))
+                .push_u32(want as u32);
             l.emit();
             crate::rec::tape_note(if e == End::CardFull { TapeNote::CardFull } else { TapeNote::NoCard }, "");
             crate::rec::tape_end();
@@ -432,9 +453,10 @@ async fn run(
     });
     let lost = live.borrow().lost_frames();
     let saved = card_slot.as_ref().map_or(0, |c| c.deck.counts.saved);
-    let fail = card_slot.as_ref().and_then(|c| c.fail).map_or("-", orpheus_tape::io::Fail::name);
+    let fail = card_slot.as_ref().and_then(|c| c.fail).map_or(ts!(b"-"), fail_name);
     log_end(end, frames, (b.stage_len, b.spare), &live.borrow(), saved, fail);
     log_times();
+    TIMES.store(core::ptr::null_mut(), core::sync::atomic::Ordering::Release);
     if let Some(card) = card_slot.as_mut() {
         let _ = in_slot(slots.leaf, || card.shut(vol)).await;
     }
@@ -463,10 +485,10 @@ async fn run(
 
 fn end_name(e: End) -> &'static str {
     match e {
-        End::Stopped => "stop",
-        End::CardFull => "card-full",
-        End::CardError => "card-error",
-        End::TapeFull => "tape-full",
+        End::Stopped => ts!(b"stop"),
+        End::CardFull => ts!(b"card-full"),
+        End::CardError => ts!(b"card-error"),
+        End::TapeFull => ts!(b"tape-full"),
     }
 }
 
@@ -476,21 +498,21 @@ fn end_name(e: End) -> &'static str {
 #[inline(never)]
 fn log_end(end: End, frames: u64, (stage, spare): (usize, usize), live: &Live, saved: u16, fail: &str) {
     let mut l = atj2157_hal::log::LineBuf::new();
-    l.push_str("tape: end ")
+    l.push_str(ts!(b"tape: end "))
         .push_str(end_name(end))
-        .push_str(" saved=")
+        .push_str(ts!(b" saved="))
         .push_u32(u32::from(saved))
-        .push_str(" ring=")
+        .push_str(ts!(b" ring="))
         .push_u32(frames as u32)
-        .push_str(" stage=")
+        .push_str(ts!(b" stage="))
         .push_u32(stage as u32)
-        .push_str("+")
+        .push_str(ts!(b"+"))
         .push_u32(spare as u32)
-        .push_str(" lost=")
+        .push_str(ts!(b" lost="))
         .push_u32(live.lost_frames() as u32)
-        .push_str(" werr=")
+        .push_str(ts!(b" werr="))
         .push_u32(live.write_errors())
-        .push_str(" fail=")
+        .push_str(ts!(b" fail="))
         .push_str(fail);
     l.emit();
 }
@@ -600,62 +622,100 @@ const KINDS: usize = 8;
 
 /// Per kind of work (the card loop's steps, wall time including what the
 /// capture does meanwhile; the capture's halves, CPU time): how many, µs in
-/// all, the longest. `tape steps`, and the log when the tape ends.
+/// all, the longest. `tape steps`, and the log when the tape ends. In the
+/// tape's arena (`TIMES` points at it while the tape runs: 96 B of `.bss`
+/// were the stack margin's, `xtask stack --check`).
 struct Times {
     n: [core::sync::atomic::AtomicU32; KINDS],
     us: [core::sync::atomic::AtomicU32; KINDS],
     max: [core::sync::atomic::AtomicU32; KINDS],
 }
 
-static TIMES: Times = Times {
-    n: [const { core::sync::atomic::AtomicU32::new(0) }; KINDS],
-    us: [const { core::sync::atomic::AtomicU32::new(0) }; KINDS],
-    max: [const { core::sync::atomic::AtomicU32::new(0) }; KINDS],
-};
+impl Times {
+    const fn new() -> Times {
+        Times {
+            n: [const { core::sync::atomic::AtomicU32::new(0) }; KINDS],
+            us: [const { core::sync::atomic::AtomicU32::new(0) }; KINDS],
+            max: [const { core::sync::atomic::AtomicU32::new(0) }; KINDS],
+        }
+    }
+}
+
+static TIMES: core::sync::atomic::AtomicPtr<Times> =
+    core::sync::atomic::AtomicPtr::new(core::ptr::null_mut());
+
+fn times() -> Option<&'static Times> {
+    // SAFETY: set by `run` to its `Times` in the arena and cleared before
+    // the arena is used for anything else; only atomics are read.
+    unsafe { TIMES.load(core::sync::atomic::Ordering::Acquire).as_ref() }
+}
 
 #[inline(never)]
 fn count(k: usize, t0: embassy_time::Instant) {
     use core::sync::atomic::Ordering::Relaxed;
     let us = t0.elapsed().as_micros().min(u64::from(u32::MAX)) as u32;
-    if let (Some(n), Some(s), Some(m)) = (TIMES.n.get(k), TIMES.us.get(k), TIMES.max.get(k)) {
+    let Some(t) = times() else { return };
+    if let (Some(n), Some(s), Some(m)) = (t.n.get(k), t.us.get(k), t.max.get(k)) {
         n.fetch_add(1, Relaxed);
         s.fetch_add(us, Relaxed);
         m.fetch_max(us, Relaxed);
     }
 }
 
-fn times_reset() {
-    use core::sync::atomic::Ordering::Relaxed;
-    for k in 0..KINDS {
-        for a in [&TIMES.n, &TIMES.us, &TIMES.max] {
-            if let Some(x) = a.get(k) {
-                x.store(0, Relaxed);
-            }
-        }
+fn kind_name(k: usize) -> &'static str {
+    match k {
+        K_RING => ts!(b"ring"),
+        K_EXTRACT => ts!(b"extract"),
+        K_FINISH => ts!(b"finish"),
+        K_ABORT => ts!(b"abort"),
+        K_LOOK => ts!(b"look"),
+        K_OPEN => ts!(b"open"),
+        K_BEGIN => ts!(b"begin"),
+        _ => ts!(b"cap"),
     }
 }
 
-const KIND_NAMES: [&str; KINDS] = ["ring", "extract", "finish", "abort", "look", "open", "begin", "cap"];
+fn fail_name(f: orpheus_tape::io::Fail) -> &'static str {
+    match f {
+        orpheus_tape::io::Fail::RingWrite => ts!(b"ring-write"),
+        orpheus_tape::io::Fail::RingRead => ts!(b"ring-read"),
+        orpheus_tape::io::Fail::SongWrite => ts!(b"song-write"),
+    }
+}
+
+fn why_name(w: orpheus_tape::deck::Why) -> &'static str {
+    use orpheus_tape::deck::Why;
+    match w {
+        Why::Short => ts!(b"short"),
+        Why::Talk => ts!(b"talk"),
+        Why::Paused => ts!(b"paused"),
+        Why::Partial => ts!(b"partial"),
+        Why::Unsure => ts!(b"unsure"),
+        Why::Lost => ts!(b"lost"),
+        Why::Already => ts!(b"already"),
+        Why::TapeFull => ts!(b"tape-full"),
+    }
+}
 
 /// `name=count/total ms/longest ms` of kind `k` (nothing when it never ran).
 fn push_times(k: usize, mut s: impl FnMut(&str), mut u: impl FnMut(u32)) {
     use core::sync::atomic::Ordering::Relaxed;
-    let (Some(n), Some(us), Some(m), Some(name)) =
-        (TIMES.n.get(k), TIMES.us.get(k), TIMES.max.get(k), KIND_NAMES.get(k))
-    else {
+    let Some(t) = times() else { return };
+    let name = kind_name(k);
+    let (Some(n), Some(us), Some(m)) = (t.n.get(k), t.us.get(k), t.max.get(k)) else {
         return;
     };
     let n = n.load(Relaxed);
     if n == 0 {
         return;
     }
-    s(" ");
+    s(ts!(b" "));
     s(name);
-    s("=");
+    s(ts!(b"="));
     u(n);
-    s("/");
+    s(ts!(b"/"));
     u(us.load(Relaxed) / 1000);
-    s("/");
+    s(ts!(b"/"));
     u(m.load(Relaxed) / 1000);
 }
 
@@ -664,7 +724,7 @@ fn push_times(k: usize, mut s: impl FnMut(&str), mut u: impl FnMut(u32)) {
 fn log_times() {
     for ks in [[K_RING, K_EXTRACT, K_FINISH, K_CAPTURE], [K_ABORT, K_LOOK, K_OPEN, K_BEGIN]] {
         let mut l = atj2157_hal::log::LineBuf::new();
-        l.push_str("tape: times");
+        l.push_str(ts!(b"tape: times"));
         for k in ks {
             let l = core::cell::RefCell::new(&mut l);
             push_times(
@@ -750,26 +810,26 @@ async fn card_loop(
 fn log_piece(deck: &Deck) {
     let Some(p) = deck.looked else { return };
     let mut l = atj2157_hal::log::LineBuf::new();
-    l.push_str("tape: piece ")
+    l.push_str(ts!(b"tape: piece "))
         .push_str(match p.kind {
             orpheus_tape::split::Kind::Song => "song ",
             orpheus_tape::split::Kind::Talk => "talk ",
             orpheus_tape::split::Kind::Unnamed => "unnamed ",
         })
         .push_u32(p.ms.min(u64::from(u32::MAX)) as u32)
-        .push_str(" ms");
+        .push_str(ts!(b" ms"));
     if p.missed_start {
-        l.push_str(" missed-start");
+        l.push_str(ts!(b" missed-start"));
     }
     if p.missed_end {
-        l.push_str(" missed-end");
+        l.push_str(ts!(b" missed-end"));
     }
     if !p.confident {
-        l.push_str(" unsure");
+        l.push_str(ts!(b" unsure"));
     }
     match p.dropped {
-        Some(w) => l.push_str(" drop=").push_str(w.name()),
-        None => l.push_str(" kept"),
+        Some(w) => l.push_str(ts!(b" drop=")).push_str(why_name(w)),
+        None => l.push_str(ts!(b" kept")),
     };
     l.emit();
 }

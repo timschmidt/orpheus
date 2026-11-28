@@ -801,9 +801,10 @@ impl<B: AsRef<[i16]> + AsMut<[i16]>> Card<B> {
     /// from `zeros` (any scratch buffer; it is cleared), a piece of at most
     /// `zeros.len()` per step: writing past the file's end would have the
     /// file system zero-fill the whole gap one sector per write, which on
-    /// the player's card (≈ 20 ms a single-sector write) took longer than
-    /// the hole and made a longer one — UI-5e's first WAV tape lost 140 s
-    /// of radio in holes, one ring step 59 s (2026-11-28).
+    /// the player's card (≈ 6 ms a single-sector write: a new folder, 256
+    /// of them, took 1.6 s) took longer than the hole and made a longer
+    /// one — UI-5e's first WAV tape lost 140 s of radio in holes, one ring
+    /// step 59 s (2026-11-28).
     pub async fn ring_step<L: BorrowMut<Live>, D: BlockDevice, S: Stage>(
         &mut self,
         vol: &mut Volume<'_, D>,

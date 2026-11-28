@@ -520,6 +520,13 @@ Measured with the diagnostic builds `37f13028`, `360f6324`, `fa939cd2`
 | DAC FIFO level under traffic | Free sample pairs (`DAC_FIFOSTA[4:0]`, 16 = empty) stay 4–8 at 44.1 kHz with the 16-bit width, also while the card DMA, the LCD DMA, the NOR pager (UI paging) and USB run; never above 8: **no starvation** below the PCM ring at any measured traffic (the DMA's pace equals the DAC's to < 1 frame a second). The DMA tops the FIFO up in bursts of 8 samples whenever ≥ 4 pairs are free. At 16 kHz the FIFO also reads full now and then with the right width, without loss | AQ-0b `dac probe` |
 | Developer `dev mem` in the code window | Reading `0x00200000` (the paged code window, SRAM2's virtual alias) from the developer channel resets the player (no fault record); repeated during the start-up, the boot counter ran out and stage 2 started the other slot (2026-11-28). Read RAM (`0x00000000…`, `0x00300000…` SRAM3), the frame buffer (`dev shot`) or registers instead | — |
 
+### Answered on the player by UI-5e (radio tapes), 2026-11-28
+
+| Topic | Answer | Where |
+|---|---|---|
+| Single-sector card writes | The test card (58.2 GB FAT32, 128 KiB clusters) takes ≈ 6 ms per single-sector write: a new folder, whose cluster `orpheus-fs` zeroes one sector per write (256 writes), took 1.57 s; zero-filling a gap before a file's end the same way took longer than the radio it stood for (one tape step 59 s). Code that writes on a deadline never lets the file system zero-fill | `orpheus_tape::io::Card::ring_step`, `Card::start_in` |
+| 8 KiB writes of a growing file on the RT executor | 10–12 ms each (wall time, with the tape's capture between: 0.7–0.8 MB/s), longest 50–80 ms; the card task spins for its transfers, so this is CPU time | `tape steps` |
+
 ### Answered on the player by PERF-SD round 2, 2026-11-27
 
 | Topic | Answer | Where |
