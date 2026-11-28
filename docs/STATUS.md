@@ -234,6 +234,13 @@ the player (no `dev` command: the player was not handed over).
   with a 2-minute buffer (the ring takes at most half the free space).
 * FLAC encoding at opt-level "z" on the player is unmeasured: if
   extraction falls behind a 15-minute ring, "Tape too short" says so.
+* Power-off while a song is being extracted: the power-off path waits at
+  most 3 s for the tape (as for a recording); a long extraction is then
+  cut (its file may be left half written). Not yet handled: aborting the
+  extraction at once on power-off.
+* A DMA half the capture missed (the card task held up > 46 ms) is not
+  counted as a hole yet: the tape's clock skips it (the recorder counts
+  it as lost frames).
 
 ### 2026-11-28 — PG-3: room for code (opt-level "z" with the hot crates "s", more cold code); FM-2 merged and fits (worker, player)
 
