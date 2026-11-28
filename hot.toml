@@ -387,6 +387,11 @@ symbols = [
     "<atj2157_hal::sd::Sd>::wait_ready::{closure#0}", # 259 B, 5 calls from a root
     "<embassy_time::timer::Timer as core::future::future::Future>::poll", # 109 B, 5 calls from a root
     "<embassy_time::timer::Timer>::after", # 107 B, 5 calls from a root
+    # PG-3: the write path's busy waits next to it (lines 8-9), not at the
+    # end, where they shared physical lines 17-19 with `usb-msc`'s
+    # `serve_one`: every card write of the card reader reloaded both.
+    "atj2157_hal::delay::wait_us_gently", # 93 B, 6 calls from a root
+    "yoton_bsp::card::pace::{closure#0}", # 151 B, 4 calls from a root
     "<orpheus_fs::cache::Cache>::flush_kinds::<yoton_bsp::card::Card>::{closure#0}", # 311 B, 3 calls from a root
     "<orpheus_fs::cache::Cache>::flush_range::<yoton_bsp::card::Card>::{closure#0}", # 275 B, 3 calls from a root
     "<orpheus_fs::volume::Volume<yoton_bsp::card::Card>>::set_dirty_flag::{closure#0}", # 507 B, 2 calls from a root
@@ -408,7 +413,6 @@ symbols = [
     "firmware::media::ready", # 139 B, 1 calls from a root
     "<orpheus_fs::volume::Volume<yoton_bsp::card::Card>>::flush_step::{closure#0}", # 695 B, 1 calls from a root
     "<orpheus_fs::volume::Volume<yoton_bsp::card::Card>>::rewrite::{closure#0}", # 339 B, 1 calls from a root
-    "atj2157_hal::delay::wait_us_gently", # 93 B, 6 calls from a root
     "<orpheus_fs::volume::Volume<yoton_bsp::card::Card>>::exists::{closure#0}", # 151 B, 1 calls from a root
     "<orpheus_fs::volume::Volume<yoton_bsp::card::Card>>::read_exact_or_eof::{closure#0}", # 167 B, 1 calls from a root
     "<orpheus_fs::volume::Volume<yoton_bsp::card::Card>>::write_entry::{closure#0}", # 87 B, 1 calls from a root
@@ -418,7 +422,6 @@ symbols = [
     "<core::iter::adapters::filter::Filter<core::str::iter::Split<char>, orpheus_fs::dir::components::{closure#0}> as core::iter::traits::iterator::Iterator>::count", # 61 B, 3 calls from a root
     "<core::iter::adapters::filter::Filter<core::str::iter::Split<char>, orpheus_fs::dir::components::{closure#0}> as core::iter::traits::iterator::Iterator>::last", # 55 B, 3 calls from a root
     "<orpheus_fs::cache::Cache>::invalidate_range", # 65 B, 3 calls from a root
-    "yoton_bsp::card::pace::{closure#0}", # 151 B, 4 calls from a root
     "<core::str::pattern::CharSearcher as core::str::pattern::Searcher>::next_match", # 191 B, 4 calls from a root
     "<orpheus_fs::volume::Volume<yoton_bsp::card::Card>>::next_cluster::{closure#0}", # 167 B, 5 calls from a root
 ]
@@ -804,6 +807,10 @@ symbols = [
     "orpheus_usb::msc::bot::Bot<*>::serve_one::*",
     "orpheus_usb::msc::bot::Bot<*>::write_blocks::*",
     "core::ptr::drop_glue::<<orpheus_usb::msc::bot::Bot<*",
+    # The data phases' futures, dropped once per command (out of line at
+    # opt-level "z", PG-3; they were on the USB task poll's lines).
+    "core::ptr::drop_glue::<<firmware::usbdev::BulkIn as orpheus_usb::msc::bot::BulkIn>::send_while*",
+    "core::ptr::drop_glue::<<firmware::usbdev::BulkOut as orpheus_usb::msc::bot::BulkOut>::receive_while*",
     "<orpheus_usb::msc::extent::ImageDevice<*> as orpheus_usb::msc::BlockDevice>::*",
     "orpheus_usb::msc::extent::ExtentTable>::map",
     "orpheus_usb::msc::scsi::Scsi>::rw",
