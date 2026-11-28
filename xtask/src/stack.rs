@@ -452,15 +452,17 @@ pub(crate) fn load(elf: &Path, map: &Path) -> Result<Analysis> {
 /// opt-level "z" emits these for `match`), not a call.
 pub fn jump_table_site(insn: &BTreeMap<u32, String>, start: u32, site: u32, text: &str) -> bool {
     let Some(reg) = text.strip_prefix("mov pc, ") else { return false };
-    let reg = reg.trim();
+    let mut reg = reg.trim().to_string();
     for (_, t) in insn.range(start..site).rev().take(8) {
         let mut parts = t.splitn(2, ' ');
         let op = parts.next().unwrap_or("");
         let ops: Vec<&str> = parts.next().unwrap_or("").split(',').map(str::trim).collect();
-        if ops.first() != Some(&reg) {
+        if ops.first() != Some(&reg.as_str()) {
             continue;
         }
-        if (op == "add" || op == "add.w") && ops.get(1) == Some(&reg) {
+        // `add rD, rBase, rIndex, lsl #2`: follow the base.
+        if (op == "add" || op == "add.w") && ops.len() >= 3 {
+            reg = ops[1].to_string();
             continue;
         }
         return op == "adr" || op == "adr.w";
@@ -1098,6 +1100,15 @@ mod literal_tests {
             (0x10c, "mov pc, r1"),
         ]);
         assert!(jump_table_site(&t, 0x100, 0x10c, "mov pc, r1"));
+        // The fm task's poll: the base in another register.
+        let t = text(&[
+            (0x100, "adr.w r0, #20"),
+            (0x104, "lsls r5, r6, #0x14"),
+            (0x106, "add.w r2, r0, r1, lsl #2"),
+            (0x10a, "and r0, r6, #0x3"),
+            (0x10e, "mov pc, r2"),
+        ]);
+        assert!(jump_table_site(&t, 0x100, 0x10e, "mov pc, r2"));
         let t = text(&[(0x100, "ldr r1, [r0, #0x4]"), (0x104, "mov pc, r1")]);
         assert!(!jump_table_site(&t, 0x100, 0x104, "mov pc, r1"));
         assert!(!jump_table_site(&t, 0x100, 0x104, "blx r1"));

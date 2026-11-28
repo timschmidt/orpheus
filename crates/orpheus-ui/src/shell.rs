@@ -422,10 +422,7 @@ impl<T: ScreenSet<S>, S: System + ?Sized> Shell<T, S> {
             SheetResult::None => {}
             SheetResult::Close => self.close_modal(),
             SheetResult::Level(parent) => {
-                let b = self.build_menu(svc, parent, now);
-                if let Some(s) = self.sheet.as_mut() {
-                    s.rebuild(b, false, now);
-                }
+                self.rebuild_sheet(svc, parent, false, now);
                 self.modal_fresh = true;
             }
             SheetResult::Pick { id, value, close } => {
@@ -435,12 +432,20 @@ impl<T: ScreenSet<S>, S: System + ?Sized> Shell<T, S> {
                 }
                 self.deliver(svc, Event::Ui(UiEvent::Menu { id, value }), now);
                 if !close && self.sheet.is_some() {
-                    let b = self.build_menu(svc, parent, now);
-                    if let Some(s) = self.sheet.as_mut() {
-                        s.rebuild(b, true, now);
-                    }
+                    self.rebuild_sheet(svc, parent, true, now);
                 }
             }
+        }
+    }
+
+    /// The open sheet's items built again, in a frame of their own (PG-3):
+    /// the builder (hundreds of bytes) was in `sheet_key`'s frame under the
+    /// pick's delivery to the screen.
+    #[inline(never)]
+    fn rebuild_sheet(&mut self, svc: &mut S, parent: Option<u16>, keep: bool, now: Instant) {
+        let b = self.build_menu(svc, parent, now);
+        if let Some(s) = self.sheet.as_mut() {
+            s.rebuild(b, keep, now);
         }
     }
 
