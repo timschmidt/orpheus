@@ -51,15 +51,25 @@ fn regress_tape_step_futures_fit_the_arena_slot() {
     let mut cat = Lib::default();
     let mut read = vec![0u8; READ_BYTES];
     let mut out = vec![0u8; MAX_BLOCK_BYTES];
-    let mut sizes = Vec::new();
-    sizes.push(("ring", size_of_val(&card.ring_step(&mut vol, &live, &stage))));
-    sizes.push(("extract", size_of_val(&card.extract_step(&mut vol, &live, &mut read, &mut out))));
-    sizes.push(("finish", size_of_val(&card.finish_step(&mut vol, &mut out, &mut read))));
-    sizes.push(("abort", size_of_val(&card.abort_step(&mut vol))));
-    sizes.push(("look", size_of_val(&card.look_step(&mut vol, &live, &mut cat))));
-    sizes.push(("open", size_of_val(&card.open_step(&mut vol, &live))));
-    sizes.push(("begin", size_of_val(&card.begin_step(&mut vol, &mut read))));
-    sizes.push(("shut", size_of_val(&card.shut(&mut vol))));
+    // One future at a time (each borrows the card side).
+    let ring = size_of_val(&card.ring_step(&mut vol, &live, &stage));
+    let extract = size_of_val(&card.extract_step(&mut vol, &live, &mut read, &mut out));
+    let finish = size_of_val(&card.finish_step(&mut vol, &mut out, &mut read));
+    let abort = size_of_val(&card.abort_step(&mut vol));
+    let look = size_of_val(&card.look_step(&mut vol, &live, &mut cat));
+    let open = size_of_val(&card.open_step(&mut vol, &live));
+    let begin = size_of_val(&card.begin_step(&mut vol, &mut read));
+    let shut = size_of_val(&card.shut(&mut vol));
+    let sizes = [
+        ("ring", ring),
+        ("extract", extract),
+        ("finish", finish),
+        ("abort", abort),
+        ("look", look),
+        ("open", open),
+        ("begin", begin),
+        ("shut", shut),
+    ];
     println!("{sizes:?}");
     for (what, n) in sizes {
         assert!(n <= HOST_STEP_MAX, "the {what} step's future is {n} B (bound {HOST_STEP_MAX} B)");

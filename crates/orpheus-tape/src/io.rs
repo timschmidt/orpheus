@@ -114,6 +114,29 @@ pub enum End {
     TapeFull,
 }
 
+/// What failed when the tape ends with [`End::CardError`] (the firmware's
+/// log line).
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Fail {
+    /// Three writes of the ring in a row.
+    RingWrite,
+    /// A read of the ring for a song.
+    RingRead,
+    /// A write of a song's file.
+    SongWrite,
+}
+
+impl Fail {
+    #[must_use]
+    pub fn name(self) -> &'static str {
+        match self {
+            Fail::RingWrite => "ring-write",
+            Fail::RingRead => "ring-read",
+            Fail::SongWrite => "song-write",
+        }
+    }
+}
+
 /// What [`Card::step`] did.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Activity {
@@ -237,7 +260,7 @@ enum Step {
     /// The ring overtook it.
     Lost,
     /// The card failed.
-    Failed,
+    Failed(Fail),
 }
 
 /// A song being extracted from the ring and encoded into its file.
@@ -352,7 +375,7 @@ impl<B: AsRef<[i16]> + AsMut<[i16]>> Extract<B> {
         }
         let bytes = &mut read[..(n * 4) as usize];
         if !ring_read(vol, ring, view, self.next, bytes).await {
-            return Step::Failed;
+            return Step::Failed(Fail::RingRead);
         }
         if let Some((a, b)) = view.hole_in(self.next, self.next + n) {
             bytes[(a * 4) as usize..(b * 4) as usize].fill(0);
@@ -382,7 +405,7 @@ impl<B: AsRef<[i16]> + AsMut<[i16]>> Extract<B> {
                 let took = self.enc.push(pcm);
                 pcm = &pcm[took..];
                 if self.enc.ready() && !self.write_out(vol, out).await {
-                    return Step::Failed;
+                    return Step::Failed(Fail::SongWrite);
                 }
             }
         }
@@ -584,6 +607,8 @@ pub struct Card<B> {
     /// The song just finished, between its file's end and its journal row
     /// and playlist line ([`Card::finish_step`]).
     done_save: Option<(Save, Piece, FileName)>,
+    /// Why the tape ended with [`End::CardError`].
+    pub fail: Option<Fail>,
     spare: Option<B>,
     /// Card space left (an estimate kept from the free count at the
     /// start).
@@ -653,6 +678,7 @@ impl<B: AsRef<[i16]> + AsMut<[i16]>> Card<B> {
             job: None,
             job_next: JobNext::Extract,
             done_save: None,
+            fail: None,
             spare: Some(enc_buf),
             free,
             dir: None,
@@ -785,6 +811,7 @@ impl<B: AsRef<[i16]> + AsMut<[i16]>> Card<B> {
             };
             if failed && self.end.is_none() {
                 self.end = Some(End::CardError);
+                self.fail = Some(Fail::RingWrite);
                 self.deck.tell(Note::CardError, "", "");
             }
             if self.low() && self.end.is_none() {
@@ -826,7 +853,8 @@ impl<B: AsRef<[i16]> + AsMut<[i16]>> Card<B> {
                 self.deck.tell(Note::Lost, save.artist.as_str(), save.title.as_str());
                 self.job_next = JobNext::Abort;
             }
-            Step::Failed => {
+            Step::Failed(why) => {
+                self.fail = Some(why);
                 self.deck.unsave(&save);
                 self.job_next = JobNext::Abort;
                 if self.end.is_none() {
@@ -999,10 +1027,10 @@ impl<B: AsRef<[i16]> + AsMut<[i16]>> Card<B> {
     /// The song being extracted given up (the deck told); its file is
     /// removed by the next [`Card::abort_step`].
     fn give_up(&mut self) {
-        if self.job_next != JobNext::Abort {
-            if let Some(job) = self.job.as_ref() {
-                self.deck.unsave(&job.save);
-            }
+        if self.job_next != JobNext::Abort
+            && let Some(job) = self.job.as_ref()
+        {
+            self.deck.unsave(&job.save);
         }
         self.job_next = JobNext::Abort;
     }

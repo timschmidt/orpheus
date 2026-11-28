@@ -357,6 +357,7 @@ async fn run(
         crate::rec::tape_note(TapeNote::NoCard, "");
         return;
     }
+    times_reset();
     crate::rec::tape_begin(khz0);
     crate::rec::tape_set_phase(RecPhase::Waiting);
     let when = crate::rec::stamp();
@@ -413,7 +414,9 @@ async fn run(
     });
     let lost = live.borrow().lost_frames();
     let saved = card_slot.as_ref().map_or(0, |c| c.deck.counts.saved);
-    log_end(end, frames, (b.stage_len, b.spare), &live.borrow(), saved);
+    let fail = card_slot.as_ref().and_then(|c| c.fail).map_or("-", orpheus_tape::io::Fail::name);
+    log_end(end, frames, (b.stage_len, b.spare), &live.borrow(), saved, fail);
+    log_times();
     if let Some(card) = card_slot.as_mut() {
         let _ = in_slot(slots.leaf, || card.shut(vol)).await;
     }
@@ -453,7 +456,7 @@ fn end_name(e: End) -> &'static str {
 /// stage (bytes; the arena's bytes left past it), frames lost, the ring's
 /// failed writes.
 #[inline(never)]
-fn log_end(end: End, frames: u64, (stage, spare): (usize, usize), live: &Live, saved: u16) {
+fn log_end(end: End, frames: u64, (stage, spare): (usize, usize), live: &Live, saved: u16, fail: &str) {
     let mut l = atj2157_hal::log::LineBuf::new();
     l.push_str("tape: end ")
         .push_str(end_name(end))
@@ -468,7 +471,9 @@ fn log_end(end: End, frames: u64, (stage, spare): (usize, usize), live: &Live, s
         .push_str(" lost=")
         .push_u32(live.lost_frames() as u32)
         .push_str(" werr=")
-        .push_u32(live.write_errors());
+        .push_u32(live.write_errors())
+        .push_str(" fail=")
+        .push_str(fail);
     l.emit();
 }
 
@@ -493,7 +498,10 @@ async fn capture(
     loop {
         match select(cap.next(), REQ.receive()).await {
             Either::First((half, _lost)) => {
-                if capture_half(live, half, stage_p, stage_len, view, &mut khz, &mut ps, &mut shown) {
+                let t0 = embassy_time::Instant::now();
+                let stop = capture_half(live, half, stage_p, stage_len, view, &mut khz, &mut ps, &mut shown);
+                count(K_CAPTURE, t0);
+                if stop {
                     break;
                 }
             }
@@ -559,6 +567,101 @@ fn capture_half(
     l.stopping()
 }
 
+// ------------------------------------------------------------ step times
+
+const K_RING: usize = 0;
+const K_EXTRACT: usize = 1;
+const K_FINISH: usize = 2;
+const K_ABORT: usize = 3;
+const K_LOOK: usize = 4;
+const K_OPEN: usize = 5;
+const K_BEGIN: usize = 6;
+const K_CAPTURE: usize = 7;
+const KINDS: usize = 8;
+
+/// Per kind of work (the card loop's steps, wall time including what the
+/// capture does meanwhile; the capture's halves, CPU time): how many, µs in
+/// all, the longest. `tape steps`, and the log when the tape ends.
+struct Times {
+    n: [core::sync::atomic::AtomicU32; KINDS],
+    us: [core::sync::atomic::AtomicU32; KINDS],
+    max: [core::sync::atomic::AtomicU32; KINDS],
+}
+
+static TIMES: Times = Times {
+    n: [const { core::sync::atomic::AtomicU32::new(0) }; KINDS],
+    us: [const { core::sync::atomic::AtomicU32::new(0) }; KINDS],
+    max: [const { core::sync::atomic::AtomicU32::new(0) }; KINDS],
+};
+
+#[inline(never)]
+fn count(k: usize, t0: embassy_time::Instant) {
+    use core::sync::atomic::Ordering::Relaxed;
+    let us = t0.elapsed().as_micros().min(u64::from(u32::MAX)) as u32;
+    if let (Some(n), Some(s), Some(m)) = (TIMES.n.get(k), TIMES.us.get(k), TIMES.max.get(k)) {
+        n.fetch_add(1, Relaxed);
+        s.fetch_add(us, Relaxed);
+        m.fetch_max(us, Relaxed);
+    }
+}
+
+fn times_reset() {
+    use core::sync::atomic::Ordering::Relaxed;
+    for k in 0..KINDS {
+        for a in [&TIMES.n, &TIMES.us, &TIMES.max] {
+            if let Some(x) = a.get(k) {
+                x.store(0, Relaxed);
+            }
+        }
+    }
+}
+
+const KIND_NAMES: [&str; KINDS] = ["ring", "extract", "finish", "abort", "look", "open", "begin", "cap"];
+
+/// `name=count/total ms/longest ms` of kind `k` (nothing when it never ran).
+fn push_times(k: usize, mut s: impl FnMut(&str), mut u: impl FnMut(u32)) {
+    use core::sync::atomic::Ordering::Relaxed;
+    let (Some(n), Some(us), Some(m), Some(name)) =
+        (TIMES.n.get(k), TIMES.us.get(k), TIMES.max.get(k), KIND_NAMES.get(k))
+    else {
+        return;
+    };
+    let n = n.load(Relaxed);
+    if n == 0 {
+        return;
+    }
+    s(" ");
+    s(name);
+    s("=");
+    u(n);
+    s("/");
+    u(us.load(Relaxed) / 1000);
+    s("/");
+    u(m.load(Relaxed) / 1000);
+}
+
+/// The step times in the log (two lines).
+#[inline(never)]
+fn log_times() {
+    for ks in [[K_RING, K_EXTRACT, K_FINISH, K_CAPTURE], [K_ABORT, K_LOOK, K_OPEN, K_BEGIN]] {
+        let mut l = atj2157_hal::log::LineBuf::new();
+        l.push_str("tape: times");
+        for k in ks {
+            let l = core::cell::RefCell::new(&mut l);
+            push_times(
+                k,
+                |s| {
+                    l.borrow_mut().push_str(s);
+                },
+                |v| {
+                    l.borrow_mut().push_u32(v);
+                },
+            );
+        }
+        l.emit();
+    }
+}
+
 /// The card loop: one small step of the card side at a time, each future
 /// in the leaf slot.
 #[allow(clippy::too_many_arguments)]
@@ -580,7 +683,9 @@ async fn card_loop(
             (l.stage_fill() as u32, l.lost_frames())
         };
         crate::rec::tape_stats(fill, lost, card.song_bytes);
-        match card.work(live) {
+        let work = card.work(live);
+        let t0 = embassy_time::Instant::now();
+        match work {
             Work::Ring => {
                 in_slot(leaf, || card.ring_step(vol, live, stage)).await;
             }
@@ -594,6 +699,19 @@ async fn card_loop(
                 let _ = select(wake.wait(), Timer::after_millis(50)).await;
             }
             Work::Finished(e) => break e,
+        }
+        let kind = match work {
+            Work::Ring => Some(K_RING),
+            Work::Extract => Some(K_EXTRACT),
+            Work::Finish => Some(K_FINISH),
+            Work::Abort => Some(K_ABORT),
+            Work::Look => Some(K_LOOK),
+            Work::Open => Some(K_OPEN),
+            Work::Begin => Some(K_BEGIN),
+            Work::Idle | Work::Finished(_) => None,
+        };
+        if let Some(k) = kind {
+            count(k, t0);
         }
         while let Some(t) = card.deck.take_note() {
             notify(&t, card);
@@ -663,6 +781,24 @@ pub fn test_command(rest: &[u8]) {
         Some("resume") => Some(Cmd::Resume),
         Some("status") => {
             crate::rec::tape_status();
+            None
+        }
+        Some("steps") => {
+            reply(|w| {
+                w.s(t!(b"tape steps (n/ms/max ms):"));
+                for k in 0..KINDS {
+                    let w = core::cell::RefCell::new(&mut *w);
+                    push_times(
+                        k,
+                        |s| {
+                            w.borrow_mut().s(s.as_bytes());
+                        },
+                        |v| {
+                            w.borrow_mut().u(u64::from(v));
+                        },
+                    );
+                }
+            });
             None
         }
         _ => {
