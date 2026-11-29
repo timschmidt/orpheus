@@ -901,8 +901,32 @@ yet run on the player).** `orpheus-tape` (host crate, no `unsafe`):
   stage (the rest, ≥ 16 KiB), `Live`, `Card`, the encoder's buffers. The
   UI reads the tape through the recorder's SRAM3 block (flag `TAPE`;
   `name` the song or a note's song). Developer: `tape start [format]
-  [rate] [buffer]`, `tape stop|pause|resume|status`. Deletes in
+  [rate] [buffer]`, `tape stop|pause|resume|status|steps`. Deletes in
   Recordings… now reach the tapes' folders and append a journal removal.
+* **On the player (2026-11-28, bring-up)**: the slots are typed
+  (`Slot<N>`) and `in_slot` asserts each future's fit in a `const` block,
+  checked when the firmware is built (its own sizes, which depend on the
+  target and opt-level): `run` 1 KiB (648 B), capture 512 (200), card
+  loop 512 (168), leaf 4 KiB (largest `finish_step` 3,672 B). No card
+  step awaits another's: the song's end and abort are steps of their own
+  (`Work::Finish`, `Work::Abort`) working on the extraction in place, and
+  card full only marks the song given up (the first build's ring step was
+  6,408 B and its extraction step 10,464 B: every tape ended at its first
+  chunk with "card error"). The tape runs from the card task's loop
+  (`Idle::Tape`), and its wake-up path is packed (`hot.toml`
+  `tape-work`, 10 lines on `play-block`'s physical lines). The capture
+  feeds the RDS item only when it changes. A hole in the ring's first
+  pass is filled by the ring step in pieces of its scratch (never by the
+  file system's one-sector zero fill), and `/Recordings/Radio` is made
+  before the capture. A scrolling station name (PS changed twice) names
+  nothing: the tape is named after the frequency. The splitter resumes an
+  RT+ song whose tags go for up to 30 s (a new item, running, no names)
+  and come back with the same names; on a station that names its items,
+  untagged stretches are talk (unnamed pieces only for stations that name
+  nothing). The deck looks at pieces while a song is extracted (talk is
+  dropped at once); the splitter's queue holds 8 and, full, lets talk go
+  before a song. Log: `tape: piece …` for each piece the deck looks at,
+  `tape: end …` and `tape: times …` when it ends.
 * **Simulator**: `set:tapestation=on` puts a scripted station on 101.90
   (talk, two songs, a jingle, talk, the first song again; RT+ 2.5 s late
   through the fake tuner's `Scripted`), `set:tapestall=MS`.

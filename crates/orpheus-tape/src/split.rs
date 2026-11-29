@@ -30,8 +30,15 @@
 //!   generation is folded back into it (its time counts as "away": a
 //!   pattern song is trusted only if its text stayed for most of it).
 //!
+//! * An RT+ song whose tags go for a moment (a new item, running, no
+//!   names) and come back with the same names within [`RESUME_MS`] is
+//!   resumed: held at the queue's front meanwhile, the stretch between
+//!   becomes part of it (UI-5e on the player, 2026-11-28).
+//!
 //! What a piece *is* (song, talk, unnamed) is decided at the end
-//! ([`Kind`]); what is kept is the deck's business.
+//! ([`Kind`]); what is kept is the deck's business. Unnamed pieces are
+//! those of a station that has named nothing since it was tuned; on one
+//! that names its items, an unnamed stretch is talk.
 
 use crate::level::{Level, of_db};
 use crate::text::Text;
@@ -41,6 +48,9 @@ use crate::text::Text;
 pub const HIST: usize = 1536;
 /// Pieces shorter than this are not songs (jingles).
 pub const MIN_SONG_MS: u32 = 45_000;
+/// An RT+ song whose tags come back (same names) within this long after
+/// they went is resumed, the stretch between taken as part of it.
+pub const RESUME_MS: u32 = 30_000;
 /// The no-RDS rule: a quiet stretch this long …
 pub const QUIET_MS: u32 = 600;
 /// … under this level …
@@ -219,6 +229,17 @@ struct Open {
 }
 
 impl Open {
+    fn named(&self) -> bool {
+        !self.title.is_empty() || !self.artist.is_empty()
+    }
+
+    /// A stretch where a song's tags may only have gone for a moment: an
+    /// item running without names, or no item at all. Not an item that
+    /// stopped running (the station's own "this song is over").
+    fn tags_gone(&self) -> bool {
+        !self.named() && (self.source == Source::None || (self.running && self.source == Source::RtPlus))
+    }
+
     fn song_like(&self) -> bool {
         self.running && self.source != Source::None
     }
@@ -255,7 +276,7 @@ struct Pending {
     paused: bool,
 }
 
-const QUEUE: usize = 4;
+const QUEUE: usize = 8;
 
 /// The splitter. About 5 KiB (the history and the finished pieces).
 #[derive(Clone, Debug)]
@@ -275,9 +296,19 @@ pub struct Splitter {
     khz: u32,
     ps: Text<16>,
     pty: u8,
+    /// Changes of the station's name since it was tuned: a station whose
+    /// name scrolls through words (dynamic PS: "DURAN AN", "ELECTRIC", …)
+    /// has none to name a tape after.
+    ps_changes: u8,
+    /// The station has named an item (RT+ or a pattern) since it was
+    /// tuned: its unnamed stretches are not songs.
+    named: bool,
     /// Pieces lost because the queue was full (the deck could not keep up).
     pub overflow: u32,
 }
+
+/// Name changes after which a station's name is taken as scrolling text.
+const PS_DYNAMIC: u8 = 2;
 
 impl Splitter {
     #[must_use]
@@ -295,6 +326,8 @@ impl Splitter {
             khz,
             ps: Text::new(),
             pty: 0,
+            ps_changes: 0,
+            named: false,
             overflow: 0,
         };
         s.cur = Some(s.placeholder());
@@ -341,7 +374,14 @@ impl Splitter {
 
     /// The station's name and programme type (they arrive after a tune).
     pub fn station_info(&mut self, ps: &str, pty: u8) {
-        self.ps = Text::of(ps);
+        let new = Text::of(ps.trim());
+        if new != self.ps && !self.ps.is_empty() && !new.is_empty() {
+            self.ps_changes = self.ps_changes.saturating_add(1);
+        }
+        // A scrolling name: the tape is named after the frequency (UI-5e
+        // on the player, 2026-11-28: "Tape ansits (FM 92.90)", a fragment
+        // of the station's scrolling text).
+        self.ps = if self.ps_changes >= PS_DYNAMIC { Text::new() } else { new };
         self.pty = pty;
         if let Some(c) = self.cur.as_mut() {
             c.ps = self.ps;
@@ -403,7 +443,11 @@ impl Splitter {
     /// The RDS item now.
     pub fn rds(&mut self, r: &Rds<'_>) {
         let Some(mut c) = self.cur else { return };
+        if r.source != Source::None && !(r.title.is_empty() && r.artist.is_empty()) {
+            self.named = true;
+        }
         if r.generation == c.gen_ && r.running == c.running && r.source == c.source {
+            let was_named = c.named();
             if !r.title.is_empty() {
                 c.title = Name::of(r.title);
             }
@@ -411,6 +455,9 @@ impl Splitter {
                 c.artist = Name::of(r.artist);
             }
             self.cur = Some(c);
+            if !was_named && c.named() && c.running && c.source == Source::RtPlus {
+                self.resume_rtplus();
+            }
             return;
         }
         // The placeholder of a tune (or the tape's start): the first item
@@ -571,8 +618,14 @@ impl Splitter {
 
     fn push(&mut self, c: Closed) {
         if self.qn == QUEUE {
-            // The oldest goes (the deck is far behind).
-            self.q.copy_within(1.., 0);
+            // The deck is far behind: the oldest piece that is no song goes
+            // (a station whose RadioText changes every few seconds makes
+            // many short talk pieces: 19 lost in one 27-minute tape on the
+            // player), else the oldest. The front stays: it may be a song
+            // held for a resumption.
+            let i = (1..self.qn).find(|&i| self.q[i].is_some_and(|q| !q.open.named())).unwrap_or(0);
+            self.q.copy_within(i + 1.., i);
+            self.q[QUEUE - 1] = None;
             self.qn -= 1;
             self.overflow += 1;
         }
@@ -611,10 +664,61 @@ impl Splitter {
         self.cur = Some(c);
     }
 
+    /// The current RT+ item has just been named the same as the last song
+    /// in the queue, and only stretches whose tags were gone lie between
+    /// (`Open::tags_gone`), all within
+    /// [`RESUME_MS`]: the station dropped the song's tags for a moment
+    /// (UI-5e on the player, 2026-11-28: "My Life" cut into 99.7 s, 12 s
+    /// "unnamed" and 92.8 s, the second part refused as "already in the
+    /// library"). The song resumes; the pieces between are part of it.
+    fn resume_rtplus(&mut self) {
+        let Some(c) = self.cur else { return };
+        if self.pending.is_some() {
+            self.resolve();
+        }
+        let Some(i) = (0..self.qn).rev().find(|&i| self.q[i].is_some_and(|h| h.open.named())) else {
+            return;
+        };
+        let Some(h) = self.q[i] else { return };
+        let gone_between = self.q[i + 1..self.qn].iter().flatten().all(|n| n.open.tags_gone());
+        let same = gone_between
+            && h.open.source == Source::RtPlus
+            && h.open.running
+            && !h.missed_end
+            && !h.paused
+            && h.open.title == c.title
+            && h.open.artist == c.artist
+            && c.start.saturating_sub(h.end) < win(RESUME_MS);
+        if !same {
+            return;
+        }
+        for q in &mut self.q[i..self.qn] {
+            *q = None;
+        }
+        self.qn = i;
+        let mut back = h.open;
+        back.away += c.start.saturating_sub(h.end);
+        back.gen_ = c.gen_;
+        back.sum += c.sum;
+        back.n += c.n;
+        self.cur = Some(back);
+    }
+
     /// The front piece is a pattern song kept back for a merge-back until
     /// the next piece has run long enough.
     fn front_held(&self) -> bool {
         let Some(Some(f)) = self.q.first() else { return false };
+        if f.open.source == Source::RtPlus && f.open.running && f.open.named() && !f.missed_end {
+            // An RT+ song: held while only stretches whose tags are gone
+            // follow it (`Open::tags_gone`), for as long as a resumption can
+            // still fold them back (`resume_rtplus`).
+            let gone_after = self.q[1..self.qn].iter().flatten().all(|n| n.open.tags_gone());
+            let cur_gone = self.cur.is_none_or(|c| c.tags_gone());
+            return gone_after
+                && cur_gone
+                && self.pending.is_none_or(|p| p.old.tags_gone())
+                && self.w.saturating_sub(f.end) < win(RESUME_MS);
+        }
         if f.open.source != Source::Pattern || self.qn > 2 {
             return false;
         }
@@ -631,6 +735,8 @@ impl Splitter {
         let w = self.w;
         self.khz = khz;
         self.ps = Text::new();
+        self.ps_changes = 0;
+        self.named = false;
         self.pty = 0;
         if let Some(c) = self.cur.take() {
             self.push(Closed { open: c, end: w, fade_out: false, missed_end: true, paused: self.paused });
@@ -677,12 +783,17 @@ impl Splitter {
     fn piece(&self, c: &Closed) -> Piece {
         let o = &c.open;
         let named = !o.title.is_empty() || !o.artist.is_empty();
+        // A station that names its items: what it leaves unnamed is not a
+        // song (UI-5e on the player: 70 s of a station sending RT+ saved as
+        // "FM 92.90 – 2026-11-28 21-48"). Unnamed pieces are for stations
+        // that name nothing (cut at quiet gaps).
+        let unnamed = if self.named { Kind::Talk } else { Kind::Unnamed };
         let kind = if o.source == Source::None && !o.running {
-            Kind::Unnamed
+            unnamed
         } else if o.running && named {
             Kind::Song
         } else if o.running && o.source == Source::RtPlus {
-            Kind::Unnamed
+            unnamed
         } else {
             Kind::Talk
         };

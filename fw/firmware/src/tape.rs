@@ -58,6 +58,17 @@ macro_rules! t {
     }};
 }
 
+/// As `t!`, as a `&str` (a plain literal would be resident: the log lines'
+/// words took 68 B of SRAM0 and with them a 256-B step of the stack).
+macro_rules! ts {
+    ($s:literal) => {
+        match core::str::from_utf8(t!($s)) {
+            Ok(s) => s,
+            Err(_) => "",
+        }
+    };
+}
+
 /// The stage in the arena.
 struct ArenaStage {
     p: *mut u8,
@@ -104,7 +115,7 @@ fn utf8<'a>(raw: &[u8], b: &'a mut [u8; 128]) -> &'a str {
 /// The radio's state for the live side: its station, name and item (the
 /// fm task's copy, `fm::TAPE_VIEW`); whether the radio still plays.
 #[inline(never)]
-fn feed_radio(live: &mut Live, view: *const crate::fm::TapeView, khz: &mut u32, ps_hash: &mut u32) -> bool {
+fn feed_radio(live: &mut Live, view: *const crate::fm::TapeView, khz: &mut u32, hash: &mut [u32; 2]) -> bool {
     // SAFETY: the tape's place for the view (`run` set it up and clears
     // the pointer before the arena is reused); read under the critical
     // section the fm task writes it under.
@@ -114,13 +125,24 @@ fn feed_radio(live: &mut Live, view: *const crate::fm::TapeView, khz: &mut u32, 
         live.station(v.khz);
     }
     let ps = &v.ps[..usize::from(v.ps_len).min(8)];
-    let h = ps.iter().fold(0x811C_9DC5u32, |h, &b| (h ^ u32::from(b)).wrapping_mul(0x0100_0193));
+    let h = fnv(fnv(FNV0, ps), &[v.pty]);
     let mut b = [0u8; 128];
-    if h != *ps_hash {
-        *ps_hash = h;
+    if h != hash[0] {
+        hash[0] = h;
         live.station_info(utf8(ps, &mut b), v.pty);
     }
     let it = &v.item;
+    // The item only when it changed (the splitter's `rds` is the same for
+    // the same item; converting and copying both names at every half was
+    // a tenth of the tape's time on the player, 2026-11-28).
+    let h = fnv(
+        fnv(fnv(FNV0, &[it.generation(), u8::from(it.running()), it.source() as u8]), it.title()),
+        it.performer(),
+    );
+    if h == hash[1] {
+        return v.on;
+    }
+    hash[1] = h;
     let mut a = [0u8; 128];
     let source = match it.source() {
         orpheus_fm::item::Source::RtPlus => Source::RtPlus,
@@ -135,6 +157,13 @@ fn feed_radio(live: &mut Live, view: *const crate::fm::TapeView, khz: &mut u32, 
         artist: utf8(it.performer(), &mut a),
     });
     v.on
+}
+
+const FNV0: u32 = 0x811C_9DC5;
+
+/// FNV-1a over `bytes`, from `h`.
+fn fnv(h: u32, bytes: &[u8]) -> u32 {
+    bytes.iter().fold(h, |h, &b| (h ^ u32::from(b)).wrapping_mul(0x0100_0193))
 }
 
 /// "Artist – Title" of the song being taped (empty while RDS names none).
@@ -161,17 +190,37 @@ fn song_text(live: &Live, out: &mut orpheus_ui::text::StrBuf<40>) {
 /// polled in a frame of its own (`poll_at`): neither its state nor its
 /// construction goes through the card task's storage (`.bss`) or the
 /// stack (an earlier version had a 14.7 KB frame in the idle loop).
-const RUN: usize = 2 * 1024;
-const CAPTURE: usize = 2 * 1024;
-const LOOP: usize = 1024;
+///
+/// Measured in the firmware (2026-11-28, `llvm-dwarfdump` of the
+/// `{async_fn_env#0}` types): `run` 648 B, capture 200 B, card loop
+/// 168 B; the largest leaf `finish_step` 3,672 B (then `open_step` 3,568,
+/// `look_step` 3,168, `start_in` 2,896). `in_slot` refuses to build a
+/// future larger than its slot.
+const RUN: usize = 1024;
+const CAPTURE: usize = 512;
+const LOOP: usize = 512;
 const LEAF: usize = 4 * 1024;
 const FUTURES: usize = RUN + CAPTURE + LOOP + LEAF;
+const _: () = assert!(FUTURES % SLOT_ALIGN == 0 && RUN % SLOT_ALIGN == 0 && CAPTURE % SLOT_ALIGN == 0);
+const _: () = assert!(LOOP % SLOT_ALIGN == 0);
 
-/// A region of the arena for one future at a time.
+/// Alignment of every slot.
+const SLOT_ALIGN: usize = 8;
+
+/// A region of the arena, `N` bytes aligned to [`SLOT_ALIGN`], for one
+/// future at a time.
 #[derive(Clone, Copy)]
-struct Slot {
+struct Slot<const N: usize> {
     p: *mut u8,
-    len: usize,
+}
+
+/// The tape's slots.
+#[derive(Clone, Copy)]
+struct Slots {
+    run: Slot<RUN>,
+    capture: Slot<CAPTURE>,
+    card_loop: Slot<LOOP>,
+    leaf: Slot<LEAF>,
 }
 
 /// Write the future where it lives (a function of its own: the future is
@@ -193,26 +242,35 @@ fn poll_at<F: core::future::Future>(
     unsafe { core::pin::Pin::new_unchecked(&mut *p) }.poll(cx)
 }
 
-/// Run the future `make` builds inside `slot`; `None` (and a reply) if it
-/// does not fit.
-async fn in_slot<F: core::future::Future>(slot: Slot, make: impl FnOnce() -> F) -> Option<F::Output> {
-    let off = slot.p.align_offset(core::mem::align_of::<F>());
-    let size = core::mem::size_of::<F>();
-    if off + size > slot.len {
-        reply(|w| {
-            w.s(t!(b"tape: a future does not fit its slot (")).u(size as u64).s(t!(b" B)"));
-        });
-        return None;
+/// Run the future `make` builds inside `slot`.
+///
+/// That it fits is checked when the firmware is built, for the firmware's
+/// own future sizes (they depend on the target and the opt-level, so a
+/// host build does not show them): UI-5e's first run on the player
+/// (2026-11-28) ended every tape at its first chunk because the ring
+/// step's future was 6,408 B against a 4 KiB slot, a check made only at
+/// run time (`regress_tape_step_futures_fit_the_arena_slot` keeps the
+/// host's side of it).
+async fn in_slot<const N: usize, F: core::future::Future>(
+    slot: Slot<N>,
+    make: impl FnOnce() -> F,
+) -> F::Output {
+    const {
+        assert!(
+            core::mem::size_of::<F>() <= N && core::mem::align_of::<F>() <= SLOT_ALIGN,
+            "a tape future does not fit its arena slot (fw/firmware/src/tape.rs RUN/CAPTURE/LOOP/LEAF)"
+        );
     }
-    // SAFETY: `off` aligns the pointer for `F` and `size` bytes from it lie
-    // in the slot (checked); the slot is the caller's for this whole call,
-    // so the future stays where it is written until it is dropped below.
-    let p = unsafe { slot.p.add(off).cast::<F>() };
+    // SAFETY: the slot is `N` bytes aligned to `SLOT_ALIGN` (`run_in_arena`)
+    // and an `F` fits (checked above, at compile time); the slot is the
+    // caller's for this whole call, so the future stays where it is
+    // written until it is dropped below.
+    let p = slot.p.cast::<F>();
     place(p, make);
     let out = core::future::poll_fn(|cx| poll_at(p, cx)).await;
     // SAFETY: done; nothing refers to it any more.
     unsafe { core::ptr::drop_in_place(p) };
-    Some(out)
+    out
 }
 
 /// The tape, its future in the arena (not in the card task's storage, which
@@ -224,21 +282,26 @@ pub async fn run_in_arena(
     cfg: orpheus_tape::Config,
     khz: u32,
 ) {
-    let split = arena.len().saturating_sub(FUTURES);
+    // The slots at the arena's end, aligned (`FUTURES` is a multiple of
+    // `SLOT_ALIGN`).
+    let end_pad = (arena.as_ptr() as usize + arena.len()) % SLOT_ALIGN;
+    let Some(split) = arena.len().checked_sub(FUTURES + end_pad) else {
+        crate::rec::tape_note(TapeNote::CardError, "");
+        return;
+    };
     let (main, futs) = arena.split_at_mut(split);
     let base = futs.as_mut_ptr();
-    // SAFETY: four disjoint regions of `futs`, which this call owns.
+    // SAFETY: four disjoint regions of `futs` (which this call owns), each
+    // aligned to `SLOT_ALIGN` and as long as its type says.
     let slots = unsafe {
-        [
-            Slot { p: base, len: RUN },
-            Slot { p: base.add(RUN), len: CAPTURE },
-            Slot { p: base.add(RUN + CAPTURE), len: LOOP },
-            Slot { p: base.add(RUN + CAPTURE + LOOP), len: LEAF },
-        ]
+        Slots {
+            run: Slot { p: base },
+            capture: Slot { p: base.add(RUN) },
+            card_loop: Slot { p: base.add(RUN + CAPTURE) },
+            leaf: Slot { p: base.add(RUN + CAPTURE + LOOP) },
+        }
     };
-    if in_slot(slots[0], || run(vol, main, srv, cfg, khz, slots)).await.is_none() {
-        crate::rec::tape_note(TapeNote::CardError, "");
-    }
+    in_slot(slots.run, || run(vol, main, srv, cfg, khz, slots)).await;
 }
 
 // ------------------------------------------------------------ the tape
@@ -256,9 +319,12 @@ struct Bufs {
     cap: *mut u8,
     stage: *mut u8,
     stage_len: usize,
+    /// Bytes of the arena past the stage (less than a chunk).
+    spare: usize,
     live: *mut Live,
     card: *mut Option<TCard>,
     view: *mut crate::fm::TapeView,
+    times: *mut Times,
     enc: &'static mut [i16],
     read: &'static mut [u8],
     out: &'static mut [u8],
@@ -276,7 +342,9 @@ fn carve(arena: &mut [u8]) -> Option<Bufs> {
     let live = align(out + MAX_BLOCK_BYTES, core::mem::align_of::<Live>().max(8));
     let card = align(live + core::mem::size_of::<Live>(), core::mem::align_of::<C>().max(8));
     let view = align(card + core::mem::size_of::<C>(), core::mem::align_of::<crate::fm::TapeView>().max(4));
-    let stage = align(view + core::mem::size_of::<crate::fm::TapeView>(), 4);
+    let times =
+        align(view + core::mem::size_of::<crate::fm::TapeView>(), core::mem::align_of::<Times>().max(4));
+    let stage = align(times + core::mem::size_of::<Times>(), 4);
     let stage_len = len.checked_sub(stage)? / CHUNK * CHUNK;
     if stage_len < STAGE_MIN {
         return None;
@@ -289,9 +357,11 @@ fn carve(arena: &mut [u8]) -> Option<Bufs> {
             cap: base.add(cap),
             stage: base.add(stage),
             stage_len,
+            spare: len - stage - stage_len,
             live: base.add(live).cast(),
             card: base.add(card).cast(),
             view: base.add(view).cast(),
+            times: base.add(times).cast(),
             enc: core::slice::from_raw_parts_mut(base.add(enc).cast::<i16>(), BUF_SAMPLES),
             read: core::slice::from_raw_parts_mut(base.add(read), READ),
             out: core::slice::from_raw_parts_mut(base.add(out), MAX_BLOCK_BYTES),
@@ -307,7 +377,7 @@ async fn run(
     srv: &mut crate::media::Server,
     cfg: orpheus_tape::Config,
     khz0: u32,
-    slots: [Slot; 4],
+    slots: Slots,
 ) {
     let Some(b) = carve(arena) else {
         crate::rec::tape_note(TapeNote::CardError, "");
@@ -320,6 +390,10 @@ async fn run(
         crate::rec::tape_note(TapeNote::NoCard, "");
         return;
     }
+    // SAFETY: an aligned slot for it (`carve`), the tape's until the
+    // pointer is cleared below.
+    unsafe { b.times.write(Times::new()) };
+    TIMES.store(b.times, core::sync::atomic::Ordering::Release);
     crate::rec::tape_begin(khz0);
     crate::rec::tape_set_phase(RecPhase::Waiting);
     let when = crate::rec::stamp();
@@ -333,19 +407,21 @@ async fn run(
     };
     let enc: &'static mut [i16] = b.enc;
     let started =
-        in_slot(slots[3], || TCard::start_in(card_slot, vol, Deck::new(cfg, when), want, enc)).await;
+        in_slot(slots.leaf, || TCard::start_in(card_slot, vol, Deck::new(cfg, when), want, enc)).await;
     let frames = match started {
-        Some(Ok(frames)) => frames,
-        Some(Err((e, _))) => {
+        Ok(frames) => frames,
+        Err((e, _)) => {
+            let mut l = atj2157_hal::log::LineBuf::new();
+            l.push_str(ts!(b"tape: cannot start: "))
+                .push_str(end_name(e))
+                .push_str(ts!(b" want="))
+                .push_u32(want as u32);
+            l.emit();
             crate::rec::tape_note(if e == End::CardFull { TapeNote::CardFull } else { TapeNote::NoCard }, "");
             crate::rec::tape_end();
             reply(|w| {
                 w.s(t!(b"tape: cannot start (card)"));
             });
-            return;
-        }
-        None => {
-            crate::rec::tape_end();
             return;
         }
     };
@@ -364,29 +440,25 @@ async fn run(
     let wake: Signal<NoopRawMutex, ()> = Signal::new();
     let end = {
         let view = b.view.cast_const();
-        let capture =
-            in_slot(slots[1], || capture(&live, b.cap, b.stage, b.stage_len, cfg.rate, khz0, view, &wake));
-        let card_loop = in_slot(slots[2], || {
-            card_loop(card_slot, vol, &live, &stage, &mut cat, b.read, b.out, slots[3], &wake)
+        let capture = in_slot(slots.capture, || {
+            capture(&live, b.cap, b.stage, b.stage_len, cfg.rate, khz0, view, &wake)
         });
-        join(capture, card_loop).await.1.unwrap_or(End::CardError)
+        let card_loop = in_slot(slots.card_loop, || {
+            card_loop(card_slot, vol, &live, &stage, &mut cat, b.read, b.out, slots.leaf, &wake)
+        });
+        join(capture, card_loop).await.1
     };
-    reply(|w| {
-        w.s(t!(b"tape: ring="))
-            .u(frames)
-            .s(t!(b" frames stage="))
-            .u(b.stage_len as u64)
-            .s(t!(b" live="))
-            .u(core::mem::size_of::<Live>() as u64);
-        w.s(t!(b" card=")).u(core::mem::size_of::<Option<TCard>>() as u64);
-    });
     critical_section::with(|_| {
         crate::fm::TAPE_VIEW.store(core::ptr::null_mut(), core::sync::atomic::Ordering::Relaxed);
     });
     let lost = live.borrow().lost_frames();
     let saved = card_slot.as_ref().map_or(0, |c| c.deck.counts.saved);
+    let fail = card_slot.as_ref().and_then(|c| c.fail).map_or(ts!(b"-"), fail_name);
+    log_end(end, frames, (b.stage_len, b.spare), &live.borrow(), saved, fail);
+    log_times();
+    TIMES.store(core::ptr::null_mut(), core::sync::atomic::Ordering::Release);
     if let Some(card) = card_slot.as_mut() {
-        let _ = in_slot(slots[3], || card.shut(vol)).await;
+        let _ = in_slot(slots.leaf, || card.shut(vol)).await;
     }
     *card_slot = None;
     // SAFETY: the `Live` written above; nothing refers to it any more.
@@ -402,15 +474,49 @@ async fn run(
     // The library learns the tape (the scan merges its journal).
     crate::library::rebuild(srv);
     reply(|w| {
-        w.s(t!(b"tape ended saved=")).u(u64::from(saved)).s(t!(b" lost_frames=")).u(lost).s(t!(b" why=")).s(
-            match end {
-                End::Stopped => t!(b"stop"),
-                End::CardFull => t!(b"card-full"),
-                End::CardError => t!(b"card-error"),
-                End::TapeFull => t!(b"tape-full"),
-            },
-        );
+        w.s(t!(b"tape ended saved="))
+            .u(u64::from(saved))
+            .s(t!(b" lost_frames="))
+            .u(lost)
+            .s(t!(b" why="))
+            .s(end_name(end).as_bytes());
     });
+}
+
+fn end_name(e: End) -> &'static str {
+    match e {
+        End::Stopped => ts!(b"stop"),
+        End::CardFull => ts!(b"card-full"),
+        End::CardError => ts!(b"card-error"),
+        End::TapeFull => ts!(b"tape-full"),
+    }
+}
+
+/// The tape's end in the log: why, songs saved, the ring (frames) and the
+/// stage (bytes; the arena's bytes left past it), frames lost, the ring's
+/// failed writes.
+#[inline(never)]
+fn log_end(end: End, frames: u64, (stage, spare): (usize, usize), live: &Live, saved: u16, fail: &str) {
+    let mut l = atj2157_hal::log::LineBuf::new();
+    l.push_str(ts!(b"tape: end "))
+        .push_str(end_name(end))
+        .push_str(ts!(b" saved="))
+        .push_u32(u32::from(saved))
+        .push_str(ts!(b" ring="))
+        .push_u32(frames as u32)
+        .push_str(ts!(b" stage="))
+        .push_u32(stage as u32)
+        .push_str(ts!(b"+"))
+        .push_u32(spare as u32)
+        .push_str(ts!(b" lost="))
+        .push_u32(live.lost_frames() as u32)
+        .push_str(ts!(b" werr="))
+        .push_u32(live.write_errors())
+        .push_str(ts!(b" qlost="))
+        .push_u32(live.split.overflow)
+        .push_str(ts!(b" fail="))
+        .push_str(fail);
+    l.emit();
 }
 
 /// The capture: each finished DMA half into the live side, the radio's
@@ -429,12 +535,16 @@ async fn capture(
     let rs = crate::rec::fm_settings(rate);
     let mut cap = Capture::start(&rs, ring).await;
     let mut khz = khz0;
-    let mut ps = 0u32;
+    let mut hash = [0u32; 2];
     let mut shown = orpheus_ui::text::StrBuf::<40>::new();
     loop {
         match select(cap.next(), REQ.receive()).await {
             Either::First((half, _lost)) => {
-                if capture_half(live, half, stage_p, stage_len, view, &mut khz, &mut ps, &mut shown) {
+                let t0 = embassy_time::Instant::now();
+                let stop =
+                    capture_half(live, half, stage_p, stage_len, view, &mut khz, &mut hash, &mut shown);
+                count(K_CAPTURE, t0);
+                if stop {
                     break;
                 }
             }
@@ -474,11 +584,11 @@ fn capture_half(
     stage_len: usize,
     view: *const crate::fm::TapeView,
     khz: &mut u32,
-    ps: &mut u32,
+    hash: &mut [u32; 2],
     shown: &mut orpheus_ui::text::StrBuf<40>,
 ) -> bool {
     let mut l = live.borrow_mut();
-    let on = feed_radio(&mut l, view, khz, ps);
+    let on = feed_radio(&mut l, view, khz, hash);
     let mut put = |at: usize, bytes: &[u8]| {
         let n = bytes.len().min(stage_len.saturating_sub(at));
         // SAFETY: `at..at + n` is a free part of the stage (`Live::capture`
@@ -500,6 +610,139 @@ fn capture_half(
     l.stopping()
 }
 
+// ------------------------------------------------------------ step times
+
+const K_RING: usize = 0;
+const K_EXTRACT: usize = 1;
+const K_FINISH: usize = 2;
+const K_ABORT: usize = 3;
+const K_LOOK: usize = 4;
+const K_OPEN: usize = 5;
+const K_BEGIN: usize = 6;
+const K_CAPTURE: usize = 7;
+const KINDS: usize = 8;
+
+/// Per kind of work (the card loop's steps, wall time including what the
+/// capture does meanwhile; the capture's halves, CPU time): how many, µs in
+/// all, the longest. `tape steps`, and the log when the tape ends. In the
+/// tape's arena (`TIMES` points at it while the tape runs: 96 B of `.bss`
+/// were the stack margin's, `xtask stack --check`).
+struct Times {
+    n: [core::sync::atomic::AtomicU32; KINDS],
+    us: [core::sync::atomic::AtomicU32; KINDS],
+    max: [core::sync::atomic::AtomicU32; KINDS],
+}
+
+impl Times {
+    const fn new() -> Times {
+        Times {
+            n: [const { core::sync::atomic::AtomicU32::new(0) }; KINDS],
+            us: [const { core::sync::atomic::AtomicU32::new(0) }; KINDS],
+            max: [const { core::sync::atomic::AtomicU32::new(0) }; KINDS],
+        }
+    }
+}
+
+static TIMES: core::sync::atomic::AtomicPtr<Times> =
+    core::sync::atomic::AtomicPtr::new(core::ptr::null_mut());
+
+fn times() -> Option<&'static Times> {
+    // SAFETY: set by `run` to its `Times` in the arena and cleared before
+    // the arena is used for anything else; only atomics are read.
+    unsafe { TIMES.load(core::sync::atomic::Ordering::Acquire).as_ref() }
+}
+
+#[inline(never)]
+fn count(k: usize, t0: embassy_time::Instant) {
+    use core::sync::atomic::Ordering::Relaxed;
+    let us = t0.elapsed().as_micros().min(u64::from(u32::MAX)) as u32;
+    let Some(t) = times() else { return };
+    if let (Some(n), Some(s), Some(m)) = (t.n.get(k), t.us.get(k), t.max.get(k)) {
+        n.fetch_add(1, Relaxed);
+        s.fetch_add(us, Relaxed);
+        m.fetch_max(us, Relaxed);
+    }
+}
+
+fn kind_name(k: usize) -> &'static str {
+    match k {
+        K_RING => ts!(b"ring"),
+        K_EXTRACT => ts!(b"extract"),
+        K_FINISH => ts!(b"finish"),
+        K_ABORT => ts!(b"abort"),
+        K_LOOK => ts!(b"look"),
+        K_OPEN => ts!(b"open"),
+        K_BEGIN => ts!(b"begin"),
+        _ => ts!(b"cap"),
+    }
+}
+
+fn fail_name(f: orpheus_tape::io::Fail) -> &'static str {
+    match f {
+        orpheus_tape::io::Fail::RingWrite => ts!(b"ring-write"),
+        orpheus_tape::io::Fail::RingRead => ts!(b"ring-read"),
+        orpheus_tape::io::Fail::SongWrite => ts!(b"song-write"),
+    }
+}
+
+fn why_name(w: orpheus_tape::deck::Why) -> &'static str {
+    use orpheus_tape::deck::Why;
+    match w {
+        Why::Short => ts!(b"short"),
+        Why::Talk => ts!(b"talk"),
+        Why::Paused => ts!(b"paused"),
+        Why::Partial => ts!(b"partial"),
+        Why::Unsure => ts!(b"unsure"),
+        Why::Lost => ts!(b"lost"),
+        Why::Already => ts!(b"already"),
+        Why::TapeFull => ts!(b"tape-full"),
+    }
+}
+
+/// `name=count/total ms/longest ms` of kind `k` (nothing when it never ran).
+fn push_times(k: usize, mut s: impl FnMut(&str), mut u: impl FnMut(u32)) {
+    use core::sync::atomic::Ordering::Relaxed;
+    let Some(t) = times() else { return };
+    let name = kind_name(k);
+    let (Some(n), Some(us), Some(m)) = (t.n.get(k), t.us.get(k), t.max.get(k)) else {
+        return;
+    };
+    let n = n.load(Relaxed);
+    if n == 0 {
+        return;
+    }
+    s(ts!(b" "));
+    s(name);
+    s(ts!(b"="));
+    u(n);
+    s(ts!(b"/"));
+    u(us.load(Relaxed) / 1000);
+    s(ts!(b"/"));
+    u(m.load(Relaxed) / 1000);
+}
+
+/// The step times in the log (two lines).
+#[inline(never)]
+fn log_times() {
+    for ks in [[K_RING, K_EXTRACT, K_FINISH, K_CAPTURE], [K_ABORT, K_LOOK, K_OPEN, K_BEGIN]] {
+        let mut l = atj2157_hal::log::LineBuf::new();
+        l.push_str(ts!(b"tape: times"));
+        for k in ks {
+            let l = core::cell::RefCell::new(&mut l);
+            push_times(
+                k,
+                |s| {
+                    l.borrow_mut().push_str(s);
+                },
+                |v| {
+                    l.borrow_mut().push_u32(v);
+                },
+            );
+        }
+        l.emit();
+    }
+}
+
 /// The card loop: one small step of the card side at a time, each future
 /// in the leaf slot.
 #[allow(clippy::too_many_arguments)]
@@ -511,38 +754,86 @@ async fn card_loop(
     cat: &mut Lib,
     read: &mut [u8],
     out: &mut [u8],
-    leaf: Slot,
+    leaf: Slot<LEAF>,
     wake: &Signal<NoopRawMutex, ()>,
 ) -> End {
     let Some(card) = card_slot.as_mut() else { return End::CardError };
+    let mut looks = 0;
     loop {
         let (fill, lost) = {
             let l = live.borrow();
             (l.stage_fill() as u32, l.lost_frames())
         };
         crate::rec::tape_stats(fill, lost, card.song_bytes);
-        let done = match card.work(live) {
-            Work::Ring => in_slot(leaf, || card.ring_step(vol, live, stage)).await.map(|_| ()),
+        let work = card.work(live);
+        let t0 = embassy_time::Instant::now();
+        match work {
+            Work::Ring => {
+                in_slot(leaf, || card.ring_step(vol, live, stage, read)).await;
+            }
             Work::Extract => in_slot(leaf, || card.extract_step(vol, live, read, out)).await,
+            Work::Finish => in_slot(leaf, || card.finish_step(vol, out, read)).await,
+            Work::Abort => in_slot(leaf, || card.abort_step(vol)).await,
             Work::Look => in_slot(leaf, || card.look_step(vol, live, cat)).await,
             Work::Open => in_slot(leaf, || card.open_step(vol, live)).await,
             Work::Begin => in_slot(leaf, || card.begin_step(vol, read)).await,
             Work::Idle => {
                 let _ = select(wake.wait(), Timer::after_millis(50)).await;
-                Some(())
             }
             Work::Finished(e) => break e,
+        }
+        let kind = match work {
+            Work::Ring => Some(K_RING),
+            Work::Extract => Some(K_EXTRACT),
+            Work::Finish => Some(K_FINISH),
+            Work::Abort => Some(K_ABORT),
+            Work::Look => Some(K_LOOK),
+            Work::Open => Some(K_OPEN),
+            Work::Begin => Some(K_BEGIN),
+            Work::Idle | Work::Finished(_) => None,
         };
+        if let Some(k) = kind {
+            count(k, t0);
+        }
+        if card.deck.looks != looks {
+            looks = card.deck.looks;
+            log_piece(&card.deck);
+        }
         while let Some(t) = card.deck.take_note() {
             notify(&t, card);
         }
-        if done.is_none() {
-            // A step that does not fit its slot: stop rather than spin.
-            live.borrow_mut().stop();
-            break End::CardError;
-        }
         embassy_futures::yield_now().await;
     }
+}
+
+/// A piece the deck looked at, in the log: `tape: piece song 213450 ms
+/// [start] [end] [unsure] kept|drop=why` (the splitter's results on air).
+#[inline(never)]
+fn log_piece(deck: &Deck) {
+    let Some(p) = deck.looked else { return };
+    let mut l = atj2157_hal::log::LineBuf::new();
+    l.push_str(ts!(b"tape: piece "))
+        .push_str(match p.kind {
+            orpheus_tape::split::Kind::Song => "song ",
+            orpheus_tape::split::Kind::Talk => "talk ",
+            orpheus_tape::split::Kind::Unnamed => "unnamed ",
+        })
+        .push_u32(p.ms.min(u64::from(u32::MAX)) as u32)
+        .push_str(ts!(b" ms"));
+    if p.missed_start {
+        l.push_str(ts!(b" missed-start"));
+    }
+    if p.missed_end {
+        l.push_str(ts!(b" missed-end"));
+    }
+    if !p.confident {
+        l.push_str(ts!(b" unsure"));
+    }
+    match p.dropped {
+        Some(w) => l.push_str(ts!(b" drop=")).push_str(why_name(w)),
+        None => l.push_str(ts!(b" kept")),
+    };
+    l.emit();
 }
 
 /// A note of the deck to the UI (with the song it is about).
@@ -606,6 +897,24 @@ pub fn test_command(rest: &[u8]) {
         Some("resume") => Some(Cmd::Resume),
         Some("status") => {
             crate::rec::tape_status();
+            None
+        }
+        Some("steps") => {
+            reply(|w| {
+                w.s(t!(b"tape steps (n/ms/max ms):"));
+                for k in 0..KINDS {
+                    let w = core::cell::RefCell::new(&mut *w);
+                    push_times(
+                        k,
+                        |s| {
+                            w.borrow_mut().s(s.as_bytes());
+                        },
+                        |v| {
+                            w.borrow_mut().u(u64::from(v));
+                        },
+                    );
+                }
+            });
             None
         }
         _ => {

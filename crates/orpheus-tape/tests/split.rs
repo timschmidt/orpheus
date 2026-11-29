@@ -295,3 +295,108 @@ fn station_change_and_pause() {
     let mut partial = Deck::new(orpheus_tape::Config { partial: true, ..cfg(R) }, None);
     assert_eq!(partial.plan(get("Cut"), false), Plan::Check);
 }
+
+/// UI-5e on the player (2026-11-28, 92.9 MHz): tapes named "Tape ansits
+/// (FM 92.90)" and "Tape seenna (FM 92.90)" — the station's name (PS)
+/// scrolls through words ("DURAN AN", "ELECTRIC", …) and the folder took
+/// whichever fragment was on air when the first song ended. A name that
+/// keeps changing is not a name: the pieces carry none (the folder and the
+/// comment use the frequency), while a steady name stays.
+#[test]
+fn regress_tape_scrolling_station_name_does_not_name_the_tape() {
+    let mut steady = Prog::new(R);
+    steady.ev(0, Ev::Ps("RADIO 1".into()));
+    steady.talk(3_000);
+    steady.song("Kept", "A", 80_000, 2_000, 800, 1);
+    steady.rtplus(steady.frames(), false, "", "", 0);
+    steady.talk(10_000);
+    let pieces = steady.run(cfg(R), 15);
+    let kept = pieces.iter().find(|x| x.title.as_str() == "Kept").unwrap();
+    assert_eq!(kept.ps.as_str(), "RADIO 1");
+
+    let mut scrolling = Prog::new(R);
+    scrolling.talk(3_000);
+    let s = scrolling.frames();
+    scrolling.song("Kept", "A", 80_000, 2_000, 800, 1);
+    for (i, w) in ["DURAN AN", "ELECTRIC", "LIGHT OR", "ansits", "seenna"].iter().enumerate() {
+        scrolling.ev(s + scrolling.ms_frames(4_000 * i as u64), Ev::Ps((*w).into()));
+    }
+    scrolling.rtplus(scrolling.frames(), false, "", "", 0);
+    scrolling.talk(10_000);
+    let pieces = scrolling.run(cfg(R), 15);
+    let kept = pieces.iter().find(|x| x.title.as_str() == "Kept").unwrap();
+    assert_eq!(kept.ps.as_str(), "", "a scrolling name names nothing");
+    let deck = Deck::new(cfg(R), None);
+    assert_eq!(deck.folder_name(kept.ps.as_str(), kept.khz).as_str(), "Tape FM 101.90");
+}
+
+/// UI-5e on the player (2026-11-28, 92.9 MHz): "My Life" came out as a
+/// 99.7 s song, a 12 s "unnamed" piece and a 92.8 s song that the deck
+/// refused as already in the library — the station dropped the song's RT+
+/// tags for 12 s (a new item, running, no names) and sent them again. A
+/// song whose tags come back within 30 s is resumed: one piece, whole.
+#[test]
+fn regress_tape_rtplus_song_with_tags_dropped_briefly_comes_back_whole() {
+    let mut p = Prog::new(R);
+    p.rtplus(0, false, "", "", 0);
+    p.talk(6_000);
+    p.silence(800, Some(-75.0));
+    let start = p.frames();
+    p.rtplus(start + p.ms_frames(2_000), true, "My Life", "BILLY JOEL", 3_000);
+    p.music(100_000, -18.0, 7);
+    // The tags go: a new item, running, no names, for 12 s.
+    p.rtplus(p.frames(), true, "", "", 0);
+    p.music(12_000, -18.0, 7);
+    // And come back.
+    p.rtplus(p.frames(), true, "My Life", "BILLY JOEL", 2_000);
+    p.music_fade_out(90_000, 2_000, -18.0, 7);
+    let end = p.frames();
+    p.silence(800, Some(-75.0));
+    p.rtplus(p.frames(), false, "", "", 0);
+    p.talk(40_000);
+    let pieces = p.run(cfg(R), 15);
+    let s = songs(&pieces);
+    assert_eq!(
+        s.len(),
+        1,
+        "{:?}",
+        pieces.iter().map(|x| (x.kind, x.title.as_str(), ms(R, x.frames()))).collect::<Vec<_>>()
+    );
+    assert_eq!(s[0].title.as_str(), "My Life");
+    assert!(!s[0].incomplete());
+    assert!(near(R, s[0].start, start, 50), "start {} ms off", ms(R, s[0].start) - ms(R, start));
+    assert!(near(R, s[0].end, end, 1_000), "end {} ms off", ms(R, s[0].end) - ms(R, end));
+    // Nothing between was kept as a piece of its own that the deck would save.
+    let mut deck = Deck::new(cfg(R), None);
+    let kept: Vec<_> = pieces.iter().filter(|x| deck.plan(x, false) != Plan::Drop(Why::Talk)).collect();
+    assert!(kept.iter().all(|x| x.kind == Kind::Song || deck.plan(x, false) != Plan::Keep), "{kept:?}");
+}
+
+/// UI-5e on the player (2026-11-28): 70 s of a station that sends RT+, an
+/// item running without names, saved as the song "FM 92.90 – 2026-11-28
+/// 21-48". On a station that names its items, an unnamed stretch is talk;
+/// only a station that names nothing gets unnamed pieces (cut at quiet
+/// gaps).
+#[test]
+fn regress_tape_unnamed_stretch_of_a_naming_station_is_talk() {
+    let mut p = Prog::new(R);
+    p.rtplus(0, false, "", "", 0);
+    p.talk(6_000);
+    p.silence(800, Some(-75.0));
+    p.song("Named", "A", 80_000, 2_000, 800, 1);
+    p.rtplus(p.frames(), true, "", "", 0);
+    p.music(70_000, -18.0, 3);
+    p.silence(800, Some(-75.0));
+    p.rtplus(p.frames(), false, "", "", 0);
+    p.talk(40_000);
+    let pieces = p.run(cfg(R), 15);
+    assert!(
+        pieces.iter().all(|x| x.kind != Kind::Unnamed),
+        "{:?}",
+        pieces.iter().map(|x| (x.kind, ms(R, x.frames()))).collect::<Vec<_>>()
+    );
+    let mut deck = Deck::new(cfg(R), None);
+    let kept: Vec<_> = pieces.iter().filter(|x| !matches!(deck.plan(x, false), Plan::Drop(_))).collect();
+    assert_eq!(kept.len(), 1, "{kept:?}");
+    assert_eq!(kept[0].title.as_str(), "Named");
+}

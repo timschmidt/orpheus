@@ -14,7 +14,7 @@ use orpheus_library::{Builder, LIBRARY_DIR, Library, Progress, Song};
 use orpheus_rec::encoder::{BUF_SAMPLES, MAX_BLOCK_BYTES};
 use orpheus_rec::name::Stamp;
 use orpheus_tape::deck::{Config, Deck, Told};
-use orpheus_tape::io::{Activity, Card, Catalog, End, READ_BYTES, Stage};
+use orpheus_tape::io::{Activity, Card, Catalog, End, READ_BYTES, Stage, Work};
 use orpheus_tape::live::Live;
 use orpheus_tape::split::Rds;
 
@@ -116,6 +116,10 @@ pub struct Run {
     pub slow: Option<(u64, u64)>,
     /// Frames during which the card does nothing (a stalled card).
     pub stall: Option<(u64, u64)>,
+    /// Frames during which a song being extracted makes no progress (the
+    /// player's extraction slower than the radio): the rest of the card
+    /// work goes on.
+    pub hold_extract: Option<(u64, u64)>,
     pub no_clock: bool,
 }
 
@@ -146,8 +150,11 @@ pub fn record(vol: &mut Vol<'_>, prog: &Prog, cfg: Config, cat: &mut Lib, run: R
             return None;
         }
         for _ in 0..64 {
+            if within(run.hold_extract) && card.work(&live) == Work::Extract {
+                return None;
+            }
             let a = if within(run.slow) {
-                if block_on(card.ring_step(vol, &live, &VecStage(stage))) {
+                if block_on(card.ring_step(vol, &live, &VecStage(stage), &mut read)) {
                     Activity::Ring
                 } else {
                     Activity::Idle

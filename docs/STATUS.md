@@ -63,7 +63,7 @@ of every session. Newest entries first in §3.
 | WEB-1 | done (host); not published | `cargo xtask site [--check]` → `target/orpheus/site/`; Home, Manual, Developers, Hardware, Changelog, FAQ, Try it and Install (placeholders for WEB-2/WEB-3). Deploy only with repository variable `PAGES_ENABLED=true`. User: review the site |
 | AU-13 | **built; first player run 2026-11-24: capture runs, microphone silent → front-end fix + `rec raw`/`rec width`/`rec mic` (not yet re-run); suite `recorder` screens pass on the player 2026-11-27** | `orpheus-rec` (WAV PCM, IMA ADPCM, FLAC 0–2 encoders; low-cut, AGC, meter, voice activation; names; write-behind ring; the recording session), `atj2157_hal::adc` (vendor capture sequence VERBATIM, DMA ch 6), `firmware::rec` (recording mode of the card task, SRAM3 state after the radio's), developer `rec start/stop/status`. Not built: voice (Opus/Speex) encoders, mic monitoring, pre-record. User check 25 |
 | UI-5b | **built (host + firmware), not yet run on the player** | Recorder app (meters, timer, pause/mark/stop question, gain, menu with format/quality/AGC/VOX/split/monitor/low-cut; Source left with UI-5e), Recordings… (newest first, play, delete with question); simulator back end over the same session and a fake ADC; 122 goldens, 10 behaviour tests |
-| UI-5e (radio mixtapes) | **built (host, simulator, firmware build; not yet run on the player)** (2026-11-28) | `orpheus-tape` (ring on the card, splitter on RDS edges refined at the quietest 20 ms stretch, quiet-gap splitting without RDS, parts, deck rules, one copy per song against the library, names, WAV INFO/id3 and FLAC Vorbis tags with `ORPHEUS_PARTIAL`, `Tape.m3u8` with sides); Radio menu › Record / Stop recording / Pause tape / Recording settings… (keys `0x0704`–`0x070B`, `0x0D51`); `orpheus-library` `find_song`, `SONGKEY`, journal `library.add`, flag `PARTIAL`; firmware `tape.rs` (a card-task mode, its futures in arena slots), `tape start|stop|pause|resume|status`; the Recorder lost Source (`0x0801` retired); user check 42 |
+| UI-5e (radio mixtapes) | **on the player (2026-11-28): tapes run and save songs; open: FM capture clips, FLAC extraction 0.6× real time, songs cut where a station drops its RT+ tags** (session entry "UI-5e bring-up") | `orpheus-tape` (ring on the card, splitter on RDS edges refined at the quietest 20 ms stretch, quiet-gap splitting without RDS, parts, deck rules, one copy per song against the library, names, WAV INFO/id3 and FLAC Vorbis tags with `ORPHEUS_PARTIAL`, `Tape.m3u8` with sides); Radio menu › Record / Stop recording / Pause tape / Recording settings… (keys `0x0704`–`0x070B`, `0x0D51`); `orpheus-library` `find_song`, `SONGKEY`, journal `library.add`, flag `PARTIAL`; firmware `tape.rs` (a card-task mode, its futures in arena slots), `tape start|stop|pause|resume|status`; the Recorder lost Source (`0x0801` retired); user check 42 |
 | UI-8 | **done (host); not yet on the player** | List roll-around in every list (`ListView` + `ListView::step_plain`), Settings › Display › List roll-around (`0x030C`, on by default), held keys stop at the end; Up next/Details keep their view change. User check 26; the on-device journey belongs to VER-7 |
 | USB-W1 (bug) | **fixed and self-recovering (host-tested, built); not yet run on the player** | Root cause: the SETUP read was not cancel-safe (embassy-usb drops it on bus events; the interrupt stayed masked for good) and late stages landed on the next transfer. Drop-safe driver, liveness recovery, watchdog only when recovery cannot help, counters in `STATS` 24–30, soak logs self-recoveries, `xtask dev usb-cancel`. 06 §2.6; user check 28 |
 | VER-10 (static stack) | **tool done (host-tested), gate step; firmware cut from ≥ 30,232 to 22,900 B, then to 16,188 B nested worst case of 22,528 B usable: margin 6,340 B, goal ≥ 4 KiB met (built, not yet run on the player)** | `cargo xtask stack [--check] [--root P]`, `stack.toml`, `budgets.toml stack_static_margin_bytes` = 6,084 B (the measured margin less one 256 B step: a ratchet). Second round: the card task's poll frames (the volume and the decoder no longer move by value; `idle`'s and start-up's children are futures of their own), .bss −512 B. Lead: soak, a Vorbis seek, the Authenticator, card hand-over to USB (session entry 2026-11-25 "VER-10: card task frames") |
@@ -95,6 +95,172 @@ of every session. Newest entries first in §3.
 | FM-2 | **done (host + firmware built); merged with PG-3, in the image on the player (suite `radio` passes); RT+ on air not yet seen** (2026-11-28) | `orpheus-fm`: RadioText Plus (3A, ODA `0x4BD7`, tags in any carrier group; title, artist, album, band; item toggle and running), stable radio text (every character confirmed since the last change), RadioText patterns with slogan learning (8 texts per station), PTY with RDS/RBDS names by Region; `fm status` line `item rtp= pty= item= src= running= title= artist= album= stable= slogans=`; `Rds` 112 → 256 B, the UI's radio text moved to SRAM0; fuzz target `fm_groups`; user check 41 (which stations send RT+) |
 
 ## 3. Session log
+
+### 2026-11-28 — UI-5e bring-up on the player: the tape ended at once ("card error"); the deck made to work, measured (worker, player)
+
+Brief (lead, main `f519c6a5`): `tape start` on 92.9 MHz (RT+ working)
+replied at once `tape ended saved=0 lost_frames=0 why=card-error`;
+`tape.ring` empty, nothing in `dev log`, card errors 0. Find the exit
+with evidence, fix it, regression test, then prove the deck for ≥ 20
+minutes and leave a tape for the owner.
+
+**Cause** (on the player, log line added for each exit): `tape: future
+ring 6408 B > slot 4096`. The card loop's first step, the ring write,
+did not fit the 4 KiB leaf slot of the arena, so the card loop returned
+`CardError` at the first chunk; `shut` (6,352 B) did not fit either, so
+the ring was never flushed (size 0). The extraction step was 10,464 B.
+The host build never showed it: the sizes are the firmware's (target,
+opt-level); a `llvm-dwarfdump` of the `{async_fn_env#0}` types gave them.
+The ring step awaited the card-full abort inline, which held the
+extraction (1,336 B) by value; the extraction step held a copy of it and
+awaited the song's end (5.7 KB) and abort inline (`own!` pins a sub-future
+inside its parent's state: it saves stack, not state).
+
+**Fix**: no card step awaits another's. The song's end and abort are
+steps of their own (`Work::Finish`, `Work::Abort`), working on the
+extraction in place (`Extract::finish(&mut self)`, `into_buf` after);
+card full only marks the song given up; the journal row and playlist
+line are built before their writes (`Card::record`). Largest leaf now
+`finish_step` 3,672 B. The slots are typed (`Slot<N>`) and `in_slot`
+asserts the fit in a `const` block: the **firmware build fails** when a
+future outgrows its slot (checked: LEAF 3 KiB fails on `finish_step`,
+`look_step`, `open_step`). Slots `run` 1 KiB (648 B), capture 512 (200),
+loop 512 (168), leaf 4 KiB. `regress_tape_step_futures_fit_the_arena_slot`
+(host sizes; 6,888 B ring step without the fix).
+
+**Then the deck on the player** — each found by a tape run and fixed,
+with `tape steps` (new: count / total / longest per kind of card step and
+the capture's halves) and `tape: piece …` / `tape: end …` / `tape: times
+…` log lines:
+
+* **Capture 16 ms of every 46 ms half** while a song was named (4.5
+  otherwise; CPU idle 5 %): both RDS names converted and copied at every
+  half, `next_code_point` and `Text::push` evicting each other in the
+  direct-mapped code cache. Now the item is fed only when it changes:
+  **3.7 ms per half** (max 9), idle 48 % while only capturing.
+* **Holes made longer holes**: a hole in the ring's first pass left the
+  next chunk beyond the file's end, and `orpheus-fs` zero-filled the gap
+  one sector per device write (≈ 6 ms each): one ring step took 59 s and
+  a WAV tape lost 140 s. The ring step now fills the gap itself, a
+  scratch buffer (4 KiB) per step (`regress_tape_hole_in_the_first_pass_
+  is_filled_in_bounded_steps`, 384 sectors in one step without the fix).
+  Longest ring step since: 67 ms.
+* **The wake-up path paged**: 4,815 line loads/s with the CPU busy all
+  the time, extraction 0.5× real time. The tape runs from the card task's
+  loop (`Idle::Tape`, not through the idle loop's 7 KB poll) and its
+  wake-up path is a `hot.toml` cluster (`tape-work`, 10 lines on
+  `play-block`'s physical lines, built from `dev prof --faults`).
+* **Songs pushed out of the queue**: a 29-minute tape saved 2 of 5 named
+  songs: while a (slow) extraction ran the deck looked at no piece and
+  short talk pieces filled the splitter's 4-piece queue. The deck now
+  looks at pieces during an extraction and the queue holds 8
+  (`regress_tape_talk_while_a_song_is_extracted_does_not_push_songs_out`;
+  log `qlost=`).
+* **Splits and names on a real station**: an RT+ song whose tags went for
+  12 s ("My Life": 99.7 s + 12 s + 92.8 s, the second part refused as
+  already in the library) is resumed whole (`RESUME_MS` 30 s); untagged
+  stretches of a station that names its items are talk, not songs (70 s
+  saved as "FM 92.90 – 2026-11-28 21-48"); a scrolling station name (92.9
+  sends "DURAN AN", "ELECTRIC", …: tapes named "Tape ansits (FM 92.90)")
+  names nothing — the tape is named after the frequency. Three `regress_`
+  tests in `tests/split.rs`.
+* `/Recordings/Radio` is made before the capture (a new folder took
+  1.6 s: its 128 KiB cluster zeroed one sector per write).
+* The player's clock was not set (folders "Tape …", files dated 1999):
+  set with `dev time --set` (UTC; it survives reboots).
+* Stack margin: the log words as plain literals went to the resident
+  mergeable strings (+68 B resident, a 256-B step of the stack: margin
+  4,000 < 4,096); now paged statics (`ts!`), the step times in the arena.
+
+**The tape left for the owner** (run on `691beeb9`, user check 42):
+`/Recordings/Radio/2026-11-28 FM 92.90 2/` — 5 songs, FLAC with tags
+(title, artist, album = the folder, track, date, genre, comment "Recorded
+from FM 92.90 on 2026-11-28 …", album artist "Radio mixtapes") and
+`Tape.m3u8` (Side A): 01 BON JOVI - Bad Medicine (300 s), 02 ELTON JOHN -
+Your Song (89 s), 03 ALANIS MORISSETTE - Head Over Feet (254 s), 04
+BRUCE HORNSBY & THE RANGE - The Way It Is (196 s), 05 ERIC CARMEN -
+Hungry Eyes (92 s). **Two are cut short**: the station's RT+ tags went
+after ≈ 90 s and did not come back, the rest of the song was taped as
+talk (open below). **The audio clips** (open below: FM capture level).
+No repeat came up in this tape (a repeat was refused in an earlier test
+tape: "already in library").
+Run: 26.9 minutes recorded (92.9 MHz, rssi 69, stereo, RT+), default
+settings (FLAC, 44.1 kHz, songs only, partial off, C90, 15-minute ring
+39,688,192 frames):
+
+| | |
+|---|---|
+| capture | 34,787 halves, 3.7 ms each (max 9) |
+| ring writes | 34,740 × 8 KiB, 12.3 ms each (max 67): 176 KB/s |
+| extraction (FLAC level 1) | 20,496 steps of 1,024 frames, 37.9 ms each (max 214): **0.61× real time** |
+| song end / folder / file begin | 203–250 / 945 / 34–108 ms |
+| lost frames (holes) | 94,208 = 2.1 s in 27 min (stage 16 KiB = 93 ms; the steps above longer than that) |
+| stage peak | 16,384 B (full) |
+| CPU idle | 48 % capturing only; 2 % while a song is extracted |
+| NOR line loads | 1,650/s capturing; 3,260/s extracting |
+| clock, card errors | Max 288 MHz; 0 |
+| radio | `fm status` rssi 69, st=1, mute 0 at every poll; the radio's audio is the analogue bypass (no CPU path): not affected by the tape |
+
+Pieces looked at (log `tape: piece`): 26 — 5 songs kept, "Lights"
+dropped (missed its start), the rest talk; `qlost=19` (pieces pushed out
+of the splitter's queue while a song was extracted: since `86f0ed7f` a
+full queue lets talk go before a song). Songs on air (`tape status`
+every 2 min): Lights, Bad Medicine, Head Over Feet, The Way It Is,
+Hungry Eyes — all named ones taped.
+
+**Numbers** (`cargo xtask build`/`size`/`stack`, main `f519c6a5` → this):
+resident 61,336 → 61,328 B; `.bss` 146,784 (same); stack margin 4,200 →
+4,256 B (RT worst 8,336 → 8,248); room for code 52,009 → 42,741 B (the
+tape's code, the `tape-work` cluster's skipped lines); pages 127 / 61 →
+127 / 62; slot 1,605,632 → 1,613,824 B.
+
+**Gate**: `cargo fmt --all --check` (root and fw), `cargo clippy
+--workspace --all-targets -- -D warnings`, fw `cargo clippy --workspace
+--release -- -D warnings` and `-p firmware --no-default-features`,
+`cargo test --workspace` **2,422 passed, 0 failed, 14 ignored**, `settings-matrix --check` (192
+settings, 0 errors), `cargo xtask build`, `check-resident` (ok, 59
+sections), `size --check`, `stack --check` (margin 4,256 B), `xtask test
+pagelink`; on the player `cargo xtask dev suite` **30 journeys passed** on `86f0ed7f` (a first run straight after a reboot failed `nowplaying`: the reboot had reopened a track paused and `playdir` waited; after `stop` it passes, as the brief warns). The final image `86f0ed7f` (the queue eviction on top of `691beeb9`) ran a 6-minute tape too: 1 song saved, `qlost=0`, holes 0.98 s (the new folder).
+
+**Open / for the lead**:
+* **The FM capture clips** (found at the end; not the tape's code): 59–70 %
+  of the samples at full scale, RMS −1 dBFS, in the tape's files and in a
+  plain `rec start fm wav 6` (`clip=1`, `level=0/0` at tuner volume 12, 8
+  and 4; −45 dB only with the tuner muted); `rec status` mid-recording
+  `adc=33001043,4077aff,180019,00,93,186`, width 16. The older
+  `/Recordings/FM-104.70-0001.wav` on the card is at −20 dB RMS, so this
+  worked once (another station or firmware). The level does not follow
+  the radio's volume much: the FM path's ADC gain (`VENDOR_PG_FM` /
+  `CTL` `0x4077aff`) looks too high. Needs an AU-13 follow-up (measure the
+  gain codes; a tape with AGC on, `tape start` has no option for it yet)
+  before user check 42 can judge the cuts by ear.
+* **Songs cut at ≈ 90 s on 92.9**: "Your Song" (89 s) and "Hungry Eyes"
+  (92 s) were saved as complete songs while the music went on: the tags
+  went and stayed away (unlike "My Life", whose tags came back and is now
+  resumed). Logging the RT+ item across a whole song (`fm status` every
+  few seconds) would show what the station sends; the deck could then mark
+  a song whose tags vanished while the audio stayed song-like as partial.
+* **FLAC extraction is 0.6× real time** on the player (level 1, 4
+  channel plans; the encoder and the extraction's card path are not in a
+  cluster: 3,260 line loads/s). The deck keeps up only while talk gives
+  it time (the ring holds 15 minutes): a long run of music loses songs
+  ("lost"). Next: the extraction path and `flac::encode` into clusters
+  (the fault profile: the card write path in `games-io` shares lines
+  17–19 with `play-pcm`'s task poll; the fm task's 6.8 KB poll), level 0
+  for tapes, or WAV/ADPCM by default. WAV extraction measured 43 ms per
+  step before the cluster: card-bound as well (8 KiB card writes ≈ 10 ms).
+* **Holes**: 2.1 s in 27 minutes — the stage is 16 KiB (93 ms) and a new
+  tape folder takes ≈ 1 s (once per tape, after the first song: the next
+  piece's start), a song's end 0.2–0.25 s, a library look-up up to 50 ms.
+  A larger stage (the idle stream ring, 16 KiB, is next to the arena but
+  holds the paused track's data) or `orpheus-fs` zeroing clusters in
+  multi-sector writes (needs a DMA-able zero buffer) would close them.
+* Ring writes are 8 KiB at 12 ms (0.7 MB/s); larger writes need a larger
+  stage (owner's card-throughput priority: the card does 7.6 MB/s in
+  120 KiB writes).
+* Times in names and tags are UTC (the clock was set to UTC).
+* The test tapes were deleted (card reader mode); the `/.orpheus/radio/
+  tape.ring` (159 MB) stays for the next tape.
 
 ### 2026-11-28 — UI-5e: radio mixtapes — the deck in the Radio app, the tape on the card, one copy of each song (worker, no hardware)
 
