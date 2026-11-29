@@ -62,8 +62,9 @@ of every session. Newest entries first in §3.
 | WEB-3 | **built (host); not yet run against the player** | `orpheus-host` over one async `Transport` (nusb / WebUSB / mock player), flows (backup ×2, first install, restore, recovery) with sector-0 permit and resumable writes, `orpheus-install-web` (wasm), Install page with demo mode, WebUSB + MS OS 2.0 descriptors on the developer interface; `tests/web/install.mjs` Node suite + `--page` pass, `--device` HIL not run. No release published (manifest, payload licences: lead) |
 | WEB-1 | done (host); not published | `cargo xtask site [--check]` → `target/orpheus/site/`; Home, Manual, Developers, Hardware, Changelog, FAQ, Try it and Install (placeholders for WEB-2/WEB-3). Deploy only with repository variable `PAGES_ENABLED=true`. User: review the site |
 | AU-13 | **built; first player run 2026-11-24: capture runs, microphone silent → front-end fix + `rec raw`/`rec width`/`rec mic` (not yet re-run); suite `recorder` screens pass on the player 2026-11-27** | `orpheus-rec` (WAV PCM, IMA ADPCM, FLAC 0–2 encoders; low-cut, AGC, meter, voice activation; names; write-behind ring; the recording session), `atj2157_hal::adc` (vendor capture sequence VERBATIM, DMA ch 6), `firmware::rec` (recording mode of the card task, SRAM3 state after the radio's), developer `rec start/stop/status`. Not built: voice (Opus/Speex) encoders, mic monitoring, pre-record. User check 25 |
+| AU-13b (FM capture level) | **done; on the player** (2026-11-29) | The FM capture clipped by ≈ 17 dB at every volume (the vendor's preset AUX1 6 kΩ, preamp 10, digital 25; not a regression: `aa5a3528` and `006087c7` alike). Now `orpheus_rec::fmgain`: AUX1 30 kΩ and the preamp/digital gains from the tuner's volume (measured line levels), followed while recording: peaks ≈ −6 dBFS, RMS −15…−18 dBFS at every UI volume; `rec fm A D I|off`, `rec meter`, `tape start … everything`; journey `fm_level` (session entry 2026-11-29 "AU-13b") |
 | UI-5b | **built (host + firmware), not yet run on the player** | Recorder app (meters, timer, pause/mark/stop question, gain, menu with format/quality/AGC/VOX/split/monitor/low-cut; Source left with UI-5e), Recordings… (newest first, play, delete with question); simulator back end over the same session and a fake ADC; 122 goldens, 10 behaviour tests |
-| UI-5e (radio mixtapes) | **on the player (2026-11-28): tapes run and save songs; open: FM capture clips, FLAC extraction 0.6× real time, songs cut where a station drops its RT+ tags** (session entry "UI-5e bring-up") | `orpheus-tape` (ring on the card, splitter on RDS edges refined at the quietest 20 ms stretch, quiet-gap splitting without RDS, parts, deck rules, one copy per song against the library, names, WAV INFO/id3 and FLAC Vorbis tags with `ORPHEUS_PARTIAL`, `Tape.m3u8` with sides); Radio menu › Record / Stop recording / Pause tape / Recording settings… (keys `0x0704`–`0x070B`, `0x0D51`); `orpheus-library` `find_song`, `SONGKEY`, journal `library.add`, flag `PARTIAL`; firmware `tape.rs` (a card-task mode, its futures in arena slots), `tape start|stop|pause|resume|status`; the Recorder lost Source (`0x0801` retired); user check 42 |
+| UI-5e (radio mixtapes) | **on the player (2026-11-28): tapes run and save songs; open: FLAC extraction 0.6× real time, songs cut where a station drops its RT+ tags** (the FM capture's clipping fixed by AU-13b, 2026-11-29) (session entry "UI-5e bring-up") | `orpheus-tape` (ring on the card, splitter on RDS edges refined at the quietest 20 ms stretch, quiet-gap splitting without RDS, parts, deck rules, one copy per song against the library, names, WAV INFO/id3 and FLAC Vorbis tags with `ORPHEUS_PARTIAL`, `Tape.m3u8` with sides); Radio menu › Record / Stop recording / Pause tape / Recording settings… (keys `0x0704`–`0x070B`, `0x0D51`); `orpheus-library` `find_song`, `SONGKEY`, journal `library.add`, flag `PARTIAL`; firmware `tape.rs` (a card-task mode, its futures in arena slots), `tape start|stop|pause|resume|status`; the Recorder lost Source (`0x0801` retired); user check 42 |
 | UI-8 | **done (host); not yet on the player** | List roll-around in every list (`ListView` + `ListView::step_plain`), Settings › Display › List roll-around (`0x030C`, on by default), held keys stop at the end; Up next/Details keep their view change. User check 26; the on-device journey belongs to VER-7 |
 | USB-W1 (bug) | **fixed and self-recovering (host-tested, built); not yet run on the player** | Root cause: the SETUP read was not cancel-safe (embassy-usb drops it on bus events; the interrupt stayed masked for good) and late stages landed on the next transfer. Drop-safe driver, liveness recovery, watchdog only when recovery cannot help, counters in `STATS` 24–30, soak logs self-recoveries, `xtask dev usb-cancel`. 06 §2.6; user check 28 |
 | VER-10 (static stack) | **tool done (host-tested), gate step; firmware cut from ≥ 30,232 to 22,900 B, then to 16,188 B nested worst case of 22,528 B usable: margin 6,340 B, goal ≥ 4 KiB met (built, not yet run on the player)** | `cargo xtask stack [--check] [--root P]`, `stack.toml`, `budgets.toml stack_static_margin_bytes` = 6,084 B (the measured margin less one 256 B step: a ratchet). Second round: the card task's poll frames (the volume and the decoder no longer move by value; `idle`'s and start-up's children are futures of their own), .bss −512 B. Lead: soak, a Vorbis seek, the Authenticator, card hand-over to USB (session entry 2026-11-25 "VER-10: card task frames") |
@@ -95,6 +96,140 @@ of every session. Newest entries first in §3.
 | FM-2 | **done (host + firmware built); merged with PG-3, in the image on the player (suite `radio` passes); RT+ on air not yet seen** (2026-11-28) | `orpheus-fm`: RadioText Plus (3A, ODA `0x4BD7`, tags in any carrier group; title, artist, album, band; item toggle and running), stable radio text (every character confirmed since the last change), RadioText patterns with slogan learning (8 texts per station), PTY with RDS/RBDS names by Region; `fm status` line `item rtp= pty= item= src= running= title= artist= album= stable= slogans=`; `Rds` 112 → 256 B, the UI's radio text moved to SRAM0; fuzz target `fm_groups`; user check 41 (which stations send RT+) |
 
 ## 3. Session log
+
+### 2026-11-29 — AU-13b: FM recordings clipped; the FM front end follows the tuner's volume (worker, player)
+
+Brief (lead, main `006087c7`): FM recordings clip (the UI-5e tape: 59–70 %
+of the samples at full scale; `rec start fm wav 6` `clip=1` at tuner
+volume 12, 8, 4); the owner reported "radio recording works" on
+`a0ecaf5b`/`aa5a3528`; `/Recordings/FM-104.70-0001.wav` is at −20 dB RMS.
+Bisect the five merges on the player, find the cause, fix it with a
+`regress_` test and an on-device check.
+
+**Bisect** (15 s `rec start fm wav 15` on 92.9 MHz, rssi 70, stereo, UI
+volume 12 = tuner volume 5, files copied through the card reader; mic 6–8
+s in a quiet room):
+
+| Build | FM RMS / peak / at full scale | `rec status` | Mic RMS | ADC regs while recording (`CMU+0x80`, CTL, CH0, MIC_MIX, FIFOCTL, FIFOSTA[, AUX_CTL]) |
+|---|---|---|---|---|
+| `a0ecaf5b` | not built: "paged rodata and cold code need 33 groups of 16 KiB, the window holds 32" (the docs commit before `aa5a3528`'s merge; it never built as is) | | | |
+| `aa5a3528` (before the five merges) | −1.1 dB / 0.0 / **68 %** | `level=0/0 peak=0/0 clip=1` | −39.1 dB | `33001043,4077aff,180019,00,93,187` |
+| `006087c7` (main) | −1.5 dB / 0.0 / **58 %** (104.7 MHz the same) | `level=0/0 peak=0/0 clip=1` | −34.0 / −40.2 dB | `33001043,4077aff,180019,00,93,186` |
+| `f2063013`/`014338c1` (this) | **−18.2 dB / −7.5 / 0 %** (104.7 FLAC: −16.3 / −4.0 / 0 %) | `level=-9/-9 peak=-9/-9 clip=0` | −31.6 dB | `33001043,40779ff,180001,00,93,184,fa00` (mic: `…,4070daa,180028,10c,…`, unchanged) |
+
+Both ends clip alike, so the merges in between were not built (no
+regression there): the ADC driver and `rec::Capture` are unchanged since
+2026-11-24. The owner's `FM-104.70-0001.wav` (−20 dB RMS, peaks −11.6) is
+27 dB below what the default chain gives at tuner volume 5 — exactly the
+preset's preamp index 10 (+14 dB) and digital 25 (+13 dB) — so it was
+taped at a much lower listening volume and/or a low Recorder input gain:
+**the recording's level followed the listening volume** (the tuner's own
+volume, register 05h, scales the output that feeds both the bypass and
+the ADC's AUX1 input), and at today's default volume the vendor's preset
+clips.
+
+**Cause, measured** (`rec fm A D I`: the FM front end by hand, live while
+recording; `rec raw`; 01 §9 "Answered on the player by AU-13b"):
+* At 32-bit capture the FIFO words read `0x7FFFC000`/`0x80000000`: the
+  ADC itself saturates. With digital 0 the peaks still sit at 0 dBFS
+  without full-scale samples: the analogue stage clips too.
+* The tuner's line level by its volume (AUX1 60 kΩ, preamp 0, digital 0;
+  FM is peak-limited, so the 4-s peak is the station's 100 %): volume 1
+  −38.2, 2 −30.0, 5 −25.4, 8 −21.5, 12 −18.3, 15 −17.0 dBFS (21 dB over
+  the UI's 30 steps).
+* AUX1 resistor against 60 kΩ: 120 kΩ −5.6, 30 kΩ +5.0, 6 kΩ +15 dB
+  (datasheet −6 / +6 / +20: the 6 kΩ input loads the tuner); preamp index
+  8 +12.8 dB (datasheet +12).
+* The vendor preset (6 kΩ, index 10, digital 25) puts the station's peaks
+  at +16.8 dBFS at tuner volume 5 and above 0 at every audible volume.
+
+**Fix**: `orpheus_rec::fmgain` (host): `front_end(tuner_volume,
+offset_db)` → AUX1 30 kΩ, the largest preamp index that does not
+overshoot and the rest in digital steps, aiming the station's peaks at
+−7 dBFS by the tables (−6 measured). `rec::Capture` starts the FM input
+with the vendor's sequence, then sets that front end (`adc::set_gain`,
+new `adc::set_aux1_irs`); the fm task publishes the tuner's volume
+(`fm::tuner_volume`, an atomic: the card task may not call `fm::with`)
+and the capture re-sets the front end when it changes, so the level holds
+when the user turns the volume while taping. The recorder's input-gain
+offset still applies (`Capture::set_offset`; the Recorder's `Gain`
+request no longer puts the vendor preset back for FM). The microphone's
+path is untouched. The tables are one static: as 32- and 8-byte arrays
+they went to the resident constant pools (+72 B resident, the stack
+margin fell to 4,000 < 4,096), now 0 B.
+
+**Proof on the player** (`4a724740`…`014338c1`, the same front end; the volume sweep on `5f20c1fb`, aimed 1 dB higher):
+* UI volume swept 0 → 30 in one recording (4 s a step): RMS −13.7…−17.1,
+  peaks −4.2…−7.0 dBFS at every step, no sample at full scale (before:
+  58–74 % at full scale down to tuner volume 1). A 15 s WAV: RMS −18.2,
+  peak −7.5; FLAC on 104.7: −16.3 / −4.0.
+* **The tape**: two tapes on 92.9 MHz (14 and 9 minutes) saved **no song**:
+  the station's RT+ item stayed on a stuck fragment ("I wanna see ya in
+  a") without its running bit all evening, so every piece was talk or a
+  partial (`tape: piece talk 787460 ms missed-start`, `… missed-start
+  missed-end drop=partial` with `everything`). The tape's capture is the
+  same `Capture` (registers `40779ff`/`180001`/`fa00` in `rec status`
+  throughout); its ring file, copied through the card reader, holds the
+  23 minutes at RMS −15.1…−18.8 and peaks −5.2…−6.6 dBFS per 30 s, 0 %
+  at full scale (the older, clipped tape's tail in the same file: −2.3
+  dB, 50 % at full scale). The songs are extracted from that ring
+  unchanged, so the FLAC songs' level is the ring's; a tape with songs
+  was not made (user check 42 asks the owner for one).
+* Microphone unchanged (`MIC_MIX_CTL` `0x10C`, `CTL` `0x04070DAA`, digital
+  40; room noise −31…−40 dB RMS as before).
+* `dac_pace` passes (44,099 Hz); journey `fm_level` passes.
+* `cargo xtask dev suite` **31 journeys passed** (with `fm_level`). A first run straight after my card-reader and recording sessions failed `nowplaying` (the known paused-track start, passed alone) and `recorder` (the Recorder's ready screen still showed my last developer recording's "0:12 · 22 dropped": the shared block keeps a developer recording's numbers until a reboot; not changed here).
+
+**New developer commands**: `rec fm A D I` / `rec fm off` (the FM front
+end by hand, at once on a running capture), `rec meter <src>` (the
+recorder's meters without a file, stopping 3 s after the last `rec
+status`), `tape start … everything` (keep the talk), `AUX_CTL` as the 7th
+`adc=` word of `rec status`.
+
+**Regression tests**: `regress_fm_capture_peaks_below_full_scale_at_every_tuner_volume`
+(`orpheus-rec`; the vendor preset predicts +16.8 dBFS); suite journey
+`fm_level` (the Radio app's stored station, `rec meter fm`, three looks:
+peaks −1…−15 dBFS — a station's ≈ −6, no station's noise ≈ −23 — and
+`clip=0`; before the fix 0 dBFS with `clip=1`). The suite's cut-short
+cleanup sends `fm off` too.
+
+**Numbers** (main `006087c7` → this): resident 61,328 → 61,328 B; `.bss`
+146,792 (same); stack margin 4,256 B (same); room for code 42,741 →
+42,513 B; pages 127 / 62 (same); slot 1,613,824 B (same). Card I/O and USB
+not touched.
+
+**Gate**: `cargo fmt --all --check` (root and fw), `cargo clippy
+--workspace --all-targets -- -D warnings`, fw `cargo clippy --workspace
+--release -- -D warnings` and `-p firmware --no-default-features`, `cargo
+test --workspace` **2,426 passed, 0 failed, 14 ignored**,
+`settings-matrix --check` (192 settings, 0 errors), `cargo xtask build`,
+`check-resident` (ok, 59 sections), `size --check`, `stack --check`
+(margin 4,256 B), `xtask test pagelink` (self-test passed); suite in the
+simulator 31/31.
+
+**Card**: my test recordings under `/.orpheus/test/rec/` deleted; the
+owner's tape `/Recordings/Radio/2026-11-28 FM 92.90 2/` and
+`/Recordings/FM-104.70-0001.wav`, `REC-0001/0002.wav` untouched;
+`/.orpheus/radio/tape.ring` holds the last (fixed-level) capture. Settings
+`701=1 d50=10470 e80=20992` (d50 went to 9290 while I tuned 92.9 and was
+set back by tuning 104.7).
+
+**Open / for the lead**:
+* **One unexplained reboot**: `rec start fm flac 12` right after `fm tune
+  104700`, straight after a card-reader session, rebooted the player
+  (`dev cmd` "Disconnected", uptime 16 s after); three repeats of the same
+  sequence, one straight after a card-reader session, did not. The fault
+  record at `0x137D00` reads MemManage, PC `0x002789A8` (in `usbdev`'s
+  `test_command`), count 5, build id 0 — probably older than this build;
+  no `--- fault` line in the log.
+* **FM FLAC recordings drop blocks**: `rec start fm flac` (stereo 44.1
+  kHz) lost 51–88 k frames in 12 s (`drops=20–29`); WAV does not. The FLAC
+  encoder at level 1 is ≈ 0.6× real time for stereo (UI-5e's open point);
+  not changed here.
+* The tuner-volume table is this unit's at one station; a station that
+  modulates harder than 92.9 has 6 dB of headroom.
+* `docs/hw/audio.md` (local, not in the repository) not edited; its §3.2
+  FM preset is now marked in `atj2157_pac::adc` and 01 §9.
 
 ### 2026-11-28 — UI-5e bring-up on the player: the tape ended at once ("card error"); the deck made to work, measured (worker, player)
 

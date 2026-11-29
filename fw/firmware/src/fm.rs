@@ -160,9 +160,21 @@ impl TapeView {
 /// the tape under a critical section.
 pub static TAPE_VIEW: AtomicPtr<TapeView> = AtomicPtr::new(core::ptr::null_mut());
 
+/// The tuner's volume (register 05h, 0–15) as this task last set it: the
+/// FM capture's front end follows it (`orpheus_rec::fmgain`, AU-13b),
+/// read from the card task, which may not call [`with`].
+static TUNER_VOL: AtomicU8 = AtomicU8::new(0);
+
+/// The tuner's volume (0–15) for the FM capture's gains.
+#[must_use]
+pub fn tuner_volume() -> u8 {
+    TUNER_VOL.load(Ordering::Relaxed)
+}
+
 /// Copy the radio's state for the tape, if one runs.
 #[inline(never)]
 fn publish_tape() {
+    TUNER_VOL.store(with(|r| orpheus_fm::volume::for_ui(r.volume()).0), Ordering::Relaxed);
     critical_section::with(|_| {
         let p = TAPE_VIEW.load(Ordering::Relaxed);
         if p.is_null() {

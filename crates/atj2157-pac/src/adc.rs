@@ -392,7 +392,9 @@ pub const fn ctl_for_mic(v: u32, analog: u32) -> u32 {
 pub const VENDOR_BIAS0_SET: u32 = 0x8411_A293;
 pub const VENDOR_BIAS1_SET: u32 = 0x5F5;
 /// Vendor default analogue gain index (mic 13, line-in 6, FM 10) and digital
-/// `FGAIN` (mic 40, line-in 25). audio.md §3.2 \[code\]
+/// `FGAIN` (mic 40, line-in 25). audio.md §3.2 \[code\]. FM 10 with the
+/// AUX1 6 kΩ input clips on this board (\[HW\] 2026-11-29, AU-13b: the
+/// recorder's FM front end is `orpheus_rec::fmgain`).
 pub const VENDOR_PG_MIC: u32 = 13;
 pub const VENDOR_PG_LINEIN: u32 = 6;
 pub const VENDOR_PG_FM: u32 = 10;

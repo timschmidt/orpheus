@@ -569,6 +569,8 @@ pub fn run_journey(
         // A journey cut short may leave something playing (`playdir`):
         // the next one would find the mini-player on Home.
         let _ = player::command(p, "stop", None, 0);
+        // And may leave the radio on (`fm_level`, AU-13b).
+        let _ = player::command(p, "fm off", None, 0);
     }
     // Back to Home whatever happened (a dialog takes a short Back first).
     let back = (|| -> Result<()> {
