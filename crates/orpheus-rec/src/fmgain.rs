@@ -63,6 +63,26 @@ pub struct FrontEnd {
     pub digital: u8,
 }
 
+/// The three tables in one 72-byte static, read at run time: as arrays of
+/// 32 and 8 bytes the compiler puts them in the mergeable constant pools
+/// (`.rodata.cst32`, `.cst8`), which the firmware keeps resident (+72 B
+/// resident, a 256-B step of the stack margin; 02 §3.4).
+struct Tables {
+    peak: [i16; 16],
+    irs: [i16; 4],
+    pg: [i16; 16],
+}
+
+static TABLES: Tables = Tables { peak: PEAK_REF_DB10, irs: IRS_DB10, pg: PG_DB10 };
+
+fn irs_db10(code: u8) -> i32 {
+    TABLES.irs.get(usize::from(code)).map_or(0, |&v| i32::from(v))
+}
+
+fn pg_db10(index: u8) -> i32 {
+    TABLES.pg.get(usize::from(index)).map_or(0, |&v| i32::from(v))
+}
+
 impl FrontEnd {
     /// The vendor's FM preset (the front end before AU-13b).
     pub const VENDOR: FrontEnd = FrontEnd { irs: 3, analog: 10, digital: 25 };
@@ -70,9 +90,7 @@ impl FrontEnd {
     /// The front end's gain against the reference (dB × 10).
     #[must_use]
     pub fn gain_db10(self) -> i32 {
-        let irs = IRS_DB10.get(usize::from(self.irs)).copied().unwrap_or(0);
-        let pg = PG_DB10.get(usize::from(self.analog)).copied().unwrap_or(0);
-        i32::from(irs) + i32::from(pg) + (i32::from(self.digital) * DIGITAL_STEP_MDB + 50) / 100
+        irs_db10(self.irs) + pg_db10(self.analog) + (i32::from(self.digital) * DIGITAL_STEP_MDB + 50) / 100
     }
 
     /// A fully modulated station's peak with this front end at tuner
@@ -84,7 +102,7 @@ impl FrontEnd {
 }
 
 fn ref_peak(vol: u8) -> i16 {
-    PEAK_REF_DB10[usize::from(vol.clamp(1, 15))]
+    TABLES.peak[usize::from(vol.clamp(1, 15))]
 }
 
 /// The front end for tuner volume `vol` (0–15; 0, muted, as 1) with the
@@ -97,10 +115,10 @@ pub fn front_end(vol: u8, offset_db: i8) -> FrontEnd {
     // The largest input resistor gain that does not overshoot, 30 kΩ at
     // most (the 6 kΩ input is not needed: the preamp and digital gains
     // reach +50 dB above 30 kΩ).
-    let irs = (0..=IRS_30K).rev().find(|&c| i32::from(IRS_DB10[usize::from(c)]) <= want).unwrap_or(0);
-    let left = want - i32::from(IRS_DB10[usize::from(irs)]);
-    let analog = (0..16u8).rev().find(|&i| i32::from(PG_DB10[usize::from(i)]) <= left).unwrap_or(0);
-    let left = left - i32::from(PG_DB10[usize::from(analog)]);
+    let irs = (0..=IRS_30K).rev().find(|&c| irs_db10(c) <= want).unwrap_or(0);
+    let left = want - irs_db10(irs);
+    let analog = (0..16u8).rev().find(|&i| pg_db10(i) <= left).unwrap_or(0);
+    let left = left - pg_db10(analog);
     let digital = ((left * 100 + DIGITAL_STEP_MDB / 2) / DIGITAL_STEP_MDB).clamp(0, i32::from(DIGITAL_MAX));
     FrontEnd { irs, analog, digital: digital as u8 }
 }
