@@ -24,6 +24,7 @@
 //!   clock is not set.
 //! * [`pcm`]: the capture word layouts (24-bit samples in 32-bit FIFO
 //!   words to 16-bit, in place).
+//! * [`fmgain`]: the ADC front end for the FM tuner by its volume (AU-13b).
 //! * [`fake`]: a fake ADC (tones, noise, speech-like bursts) for tests and
 //!   the simulator.
 //!
@@ -42,6 +43,7 @@ pub mod chain;
 pub mod encoder;
 pub mod fake;
 pub mod flac;
+pub mod fmgain;
 pub mod meter;
 pub mod name;
 pub mod pcm;

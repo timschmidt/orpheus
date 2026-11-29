@@ -590,25 +590,48 @@ pub(crate) struct Capture {
     channels: usize,
     /// 32-bit FIFO words in the ring (narrowed in place per half).
     w32: bool,
+    /// The FM input: the gain offset (dB) and the tuner volume its front
+    /// end was set for (AU-13b: the gains follow the tuner's volume).
+    fm: Option<(i8, u8)>,
+}
+
+/// Set the FM front end for tuner volume `vol` and the gain offset (or the
+/// developer override, `rec fm`).
+fn fm_front_end(vol: u8, offset_db: i8) -> orpheus_rec::fmgain::FrontEnd {
+    let o = FM_OVR.load(Relaxed);
+    let fe = if o & OVR_ON != 0 {
+        orpheus_rec::fmgain::FrontEnd {
+            irs: (o >> 16) as u8 & 3,
+            analog: o as u8 & 15,
+            digital: (o >> 8) as u8,
+        }
+    } else {
+        orpheus_rec::fmgain::front_end(vol, offset_db)
+    };
+    adc::set_gain(fe.analog, fe.digital);
+    adc::set_aux1_irs(fe.irs);
+    fe
 }
 
 impl Capture {
     /// Start the converter, wait for it to settle, start the DMA.
     pub(crate) async fn start(s: &RecSettings, ring: *mut u8) -> Capture {
         let input = input_of(s.source);
-        let (mut analog, _) = input.default_gain();
-        let mut digital = adc::digital_for(input, if s.chain.agc { 0 } else { s.gain_db });
-        let ovr = FM_OVR.load(Relaxed);
-        let ovr = (input == Input::Fm && ovr & OVR_ON != 0).then_some(ovr);
-        if let Some(o) = ovr {
-            analog = (o & 15) as u8;
-            digital = (o >> 8) as u8;
-        }
+        let offset = if s.chain.agc { 0 } else { s.gain_db };
         let w = width();
-        adc::start(input, s.params.rate, analog, digital, w);
-        if let Some(o) = ovr {
-            adc::set_aux1_irs((o >> 16) as u8);
-        }
+        let fm = if input == Input::Fm {
+            // The vendor's sequence and preset first, then the front end
+            // for the tuner's volume.
+            let (a, d) = input.default_gain();
+            adc::start(input, s.params.rate, a, d, w);
+            let vol = crate::fm::tuner_volume();
+            fm_front_end(vol, offset);
+            Some((offset, vol))
+        } else {
+            let (analog, _) = input.default_gain();
+            adc::start(input, s.params.rate, analog, adc::digital_for(input, offset), w);
+            None
+        };
         Timer::after_millis(adc::SETTLE_MS).await;
         // SAFETY: channel 6 is the ADC's (01-hardware §6); only this
         // module uses it, one `Capture` at a time.
@@ -618,7 +641,17 @@ impl Capture {
         ch.start(adc::dma_mode(w), adc::FIFO_ADDR, ring as u32, CAP_BYTES as u32);
         let w32 = w == Width::Bits32;
         CAP_RING.store(ring as u32 | u32::from(w32), Relaxed);
-        Capture { ch, ring: ring.cast(), base, taken: 0, channels: usize::from(input.channels()), w32 }
+        Capture { ch, ring: ring.cast(), base, taken: 0, channels: usize::from(input.channels()), w32, fm }
+    }
+
+    /// The user's gain offset changed (dB from the source's default).
+    fn set_offset(&mut self, input: Input, offset_db: i8) {
+        if let Some((o, vol)) = &mut self.fm {
+            *o = offset_db;
+            fm_front_end(*vol, offset_db);
+        } else {
+            adc::set_gain(input.default_gain().0, adc::digital_for(input, offset_db));
+        }
     }
 
     /// Frames in one half of the ring.
@@ -642,6 +675,15 @@ impl Capture {
         }
         let at = (self.taken % 2) as usize * half;
         self.taken = self.taken.wrapping_add(1);
+        // The FM front end follows the tuner's volume (0: muted, nothing
+        // to follow).
+        if let Some((o, vol)) = &mut self.fm {
+            let v = crate::fm::tuner_volume();
+            if v != 0 && v != *vol {
+                *vol = v;
+                fm_front_end(v, *o);
+            }
+        }
         // SAFETY: the half the DMA finished; it writes the other one now
         // (a lap is detected at the next call and counted, the data then
         // is what it is).
@@ -702,10 +744,7 @@ async fn meter(s: RecSettings, ring: *mut u8) -> Cmd {
                 chain.set_config(n.chain);
                 publish_kind(&n);
             }
-            Either3::Second(Cmd::Gain(g)) => {
-                let input = input_of(s.source);
-                adc::set_gain(input.default_gain().0, adc::digital_for(input, g));
-            }
+            Either3::Second(Cmd::Gain(g)) => cap.set_offset(input_of(s.source), g),
             Either3::Second(c @ (Cmd::Arm(_) | Cmd::Start { .. } | Cmd::Disarm)) => break c,
             Either3::Second(_) => {}
             Either3::Third(()) => {}
@@ -956,10 +995,7 @@ async fn record(
                         Cmd::Pause => ss.pause(),
                         Cmd::Resume => ss.resume(),
                         Cmd::Mark => ss.mark(),
-                        Cmd::Gain(g) => {
-                            let input = input_of(s.source);
-                            adc::set_gain(input.default_gain().0, adc::digital_for(input, g));
-                        }
+                        Cmd::Gain(g) => cap.set_offset(input_of(s.source), g),
                         Cmd::Arm(n) => ss.set_chain(n.chain),
                         Cmd::Start { .. } | Cmd::Tape(..) => {}
                         Cmd::Stop | Cmd::Disarm => {
@@ -1286,18 +1322,20 @@ pub fn test_command(rest: &[u8]) -> bool {
         }
         Some("fm") => {
             // `rec fm A D I` (analogue index 0–15, digital step 0–59, AUX1
-            // input resistor 0 120k … 3 6k), `rec fm off`: from the next
-            // FM capture and at once on a running one (gain measurements).
+            // input resistor 0 120k … 3 6k), `rec fm off` (the front end
+            // for the tuner's volume): from the next FM capture and at once
+            // on a running one (gain measurements, AU-13b).
             let v: [Option<u32>; 3] = core::array::from_fn(|_| words.next().and_then(parse_u32));
             if let [Some(a), Some(d), Some(i)] = v {
                 let (a, d, i) = (a.min(15), d.min(59), i.min(3));
                 FM_OVR.store(OVR_ON | a | d << 8 | i << 16, Relaxed);
-                if CAP_RING.load(Relaxed) != 0 && (tape_on() || shared().kind.load(Relaxed) & 3 == 2) {
-                    adc::set_gain(a as u8, d as u8);
-                    adc::set_aux1_irs(i as u8);
-                }
             } else {
                 FM_OVR.store(0, Relaxed);
+            }
+            if CAP_RING.load(Relaxed) != 0 && (tape_on() || shared().kind.load(Relaxed) & 3 == 2) {
+                // The capture's gain offset is not known here: 0 (the
+                // developer recording's and the tape's).
+                fm_front_end(crate::fm::tuner_volume(), 0);
             }
             reply(|w| {
                 opts_text(w.s(t!(b"rec options (from the next start):")));
