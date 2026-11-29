@@ -865,9 +865,11 @@ fn notify(t: &orpheus_tape::deck::Told, card: &TCard) {
 
 // ------------------------------------------------------ developer channel
 
-/// `tape start [wav|adpcm|flac] [16000|44100|48000] [buffer min]` (the
-/// radio must play; the rest are the defaults: songs only, partial songs
-/// off, C90, normal search), `tape stop`, `tape pause`, `tape resume`,
+/// `tape start [wav|adpcm|flac] [16000|44100|48000] [buffer min]
+/// [everything]` (the radio must play; `everything` keeps the talk too,
+/// AU-13b: a tape's level checked while a station names no songs; the
+/// rest are the defaults: songs only, partial songs off, C90, normal
+/// search), `tape stop`, `tape pause`, `tape resume`,
 /// `tape status`.
 pub fn test_command(rest: &[u8]) {
     let text = core::str::from_utf8(rest).unwrap_or("");
@@ -878,6 +880,8 @@ pub fn test_command(rest: &[u8]) {
             for w in words {
                 if let Some(f) = orpheus_rec::Format::parse(w) {
                     cfg.format = f;
+                } else if w == "everything" {
+                    cfg.keep = orpheus_tape::Keep::Everything;
                 } else if let Ok(n) = w.parse::<u32>() {
                     if n >= 8_000 {
                         cfg.rate = n;
