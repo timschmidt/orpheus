@@ -443,9 +443,17 @@ clicks) in the tape or in the radio while taping.
 
 **A tape is already on the card** (2026-11-28, 27 minutes of 92.9 MHz):
 `/Recordings/Radio/2026-11-28 FM 92.90 2/` (Music › Albums `2026-11-28
-FM 92.90 2`), 5 songs. Known before you listen: the recording is **far
-too loud and distorted** (the FM capture clips; an open fault, not the
-tape's), so judge the cuts and names rather than the sound; "Your Song"
-(89 s) and "Hungry Eyes" (92 s) end early (the station stopped naming
-them); the times in names and tags are UTC.
+FM 92.90 2`), 5 songs. Known before you listen: that tape is **far too
+loud and distorted** (the FM capture clipped; fixed since AU-13b,
+2026-11-29, for new tapes — this one stays as it was recorded), so judge
+its cuts and names rather than the sound; "Your Song" (89 s) and "Hungry
+Eyes" (92 s) end early (the station stopped naming them); the times in
+names and tags are UTC.
+
+**Since AU-13b (2026-11-29)** a new tape or FM recording is at a normal
+level (music around −16 dBFS, peaks about 6 dB below full scale) and the
+level no longer follows your listening volume. Please also tape a few
+minutes yourself and say whether it sounds like the radio (no
+distortion, no pumping when you change the volume while taping: the
+level may jump for a moment, then holds).
 

@@ -575,7 +575,6 @@ impl Player for SimPlayer {
             "dac rate" => "rate us=8000000 frames=352800 hz=44100".into(),
             // AU-13b (journey `fm_level`): the radio and the recorder's
             // meters as the player answers with a station at −6 dBFS peak.
-            "fm on" => "fm on: phase=playing khz=104700 rssi=59".into(),
             "fm off" => "fm off: phase=off khz=104700 rssi=0".into(),
             "rec meter fm" => "rec: metering".into(),
             "rec status" => {

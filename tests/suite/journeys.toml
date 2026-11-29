@@ -656,19 +656,21 @@ dev: wait:1000
 
 [[journey]]
 name = "fm_level"
-about = "AU-13b: the FM capture's level. The radio on at its last station (not tuned: the station is a stored setting), the recorder's meters without a file (`rec meter fm`) for ≈ 8 s: peaks between −1 and −39 dBFS and no clip at every look. Before AU-13b the vendor's front end (AUX1 6 kΩ, preamp index 10, digital 25) held the meters at 0 dBFS with clip=1 at every volume. Needs the earphones in (the antenna), a station on the last frequency and a volume above 0"
+about = "AU-13b: the FM capture's level. The Radio app plays its stored station (opened, then Back: the radio goes on; not tuned, the station is a stored setting), the recorder's meters without a file (`rec meter fm`) for ≈ 8 s: peaks between −1 and −15 dBFS (a station's are ≈ −6, no station's noise ≈ −23) and no clip at every look. Before AU-13b the vendor's front end (AUX1 6 kΩ, preamp index 10, digital 25) held the meters at 0 dBFS with clip=1 at every volume. Needs the earphones in (the antenna), a station on the stored frequency and a volume above 0"
 script = """
 expect-screen:Home shot:home
 cmd: stop
-cmd: fm on ~ ^fm on: phase=playing
+next*2 ok wait:1100 expect-screen:Radio
 dev: wait:3000
+back expect-screen:Home
+cmd: fm status ~ ^fm status: phase=[Pp]laying
 cmd: rec meter fm ~ ^rec: metering
 dev: wait:2500
-cmd: rec status ~ ^rec armed src=fm .* peak=-([1-9]|[1-3]\\d)/-([1-9]|[1-3]\\d) clip=0
+cmd: rec status ~ ^rec armed src=fm .* peak=-([1-9]|1[0-5])/-([1-9]|1[0-5]) clip=0
 dev: wait:2500
-cmd: rec status ~ ^rec armed src=fm .* peak=-([1-9]|[1-3]\\d)/-([1-9]|[1-3]\\d) clip=0
+cmd: rec status ~ ^rec armed src=fm .* peak=-([1-9]|1[0-5])/-([1-9]|1[0-5]) clip=0
 dev: wait:2500
-cmd: rec status ~ ^rec armed src=fm .* peak=-([1-9]|[1-3]\\d)/-([1-9]|[1-3]\\d) clip=0
+cmd: rec status ~ ^rec armed src=fm .* peak=-([1-9]|1[0-5])/-([1-9]|1[0-5]) clip=0
 cmd: fm off ~ ^fm off: phase=off
 dev: wait:3500
 """
