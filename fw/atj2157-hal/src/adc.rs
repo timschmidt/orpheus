@@ -213,6 +213,13 @@ pub fn set_gain(analog: u8, digital: u8) {
     adc::CH1_DIGCTL.modify(|v| (v & !chdigctl::FGAIN.mask()) | d);
 }
 
+/// The AUX1 (FM) input resistor while capturing (`aux_ctl::IRS_*`, 0
+/// 120 kΩ … 3 6 kΩ): with the preamp's feedback resistor it sets the
+/// analogue gain (datasheet §8.2.6.18's table). Developer `rec fm`.
+pub fn set_aux1_irs(code: u8) {
+    adc::AUX_CTL.set(adc::aux_ctl::AUX1_IRS, u32::from(code & 3));
+}
+
 /// Stop capturing (the caller stops its DMA channel first). The vendor's
 /// stop (B1:0x0D8208B8) less its `CLKEN1[0]` clear and `CMU+0x80 = 0`
 /// (see the module notes).
@@ -240,9 +247,9 @@ pub fn fifo_peek() -> (u32, [u32; 2]) {
 }
 
 /// Registers for the developer status: `CMU+0x80`, CTL, CH0, MIC_MIX,
-/// FIFOCTL, FIFOSTA.
+/// FIFOCTL, FIFOSTA, AUX_CTL.
 #[must_use]
-pub fn regs() -> [u32; 6] {
+pub fn regs() -> [u32; 7] {
     [
         cmu::ADC01CLK.read(),
         adc::CTL.read(),
@@ -250,5 +257,6 @@ pub fn regs() -> [u32; 6] {
         adc::MIC_MIX_CTL.read(),
         adc::ADC01_FIFOCTL.read(),
         adc::ADC01_FIFOSTA.read(),
+        adc::AUX_CTL.read(),
     ]
 }

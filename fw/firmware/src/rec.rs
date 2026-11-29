@@ -557,6 +557,11 @@ pub async fn stop_for_power_off() {
 /// 0 is the vendor's: 16-bit, differential (`RECORD_MIC_INPUT_MODE = 1`
 /// in its `CONFIG.TXT`).
 static OPTS: AtomicU8 = AtomicU8::new(0);
+/// Developer FM front end (`rec fm A D I`, not stored): [`OVR_ON`] |
+/// analogue index A | digital step D << 8 | AUX1 input resistor code I <<
+/// 16; 0 the built-in values.
+static FM_OVR: AtomicU32 = AtomicU32::new(0);
+const OVR_ON: u32 = 1 << 31;
 const OPT_W32: u8 = 1;
 const OPT_MIC_SE: u8 = 2;
 /// The running capture's ring (CPU address; bit 0 set for 32-bit words),
@@ -591,10 +596,19 @@ impl Capture {
     /// Start the converter, wait for it to settle, start the DMA.
     pub(crate) async fn start(s: &RecSettings, ring: *mut u8) -> Capture {
         let input = input_of(s.source);
-        let (analog, _) = input.default_gain();
-        let digital = adc::digital_for(input, if s.chain.agc { 0 } else { s.gain_db });
+        let (mut analog, _) = input.default_gain();
+        let mut digital = adc::digital_for(input, if s.chain.agc { 0 } else { s.gain_db });
+        let ovr = FM_OVR.load(Relaxed);
+        let ovr = (input == Input::Fm && ovr & OVR_ON != 0).then_some(ovr);
+        if let Some(o) = ovr {
+            analog = (o & 15) as u8;
+            digital = (o >> 8) as u8;
+        }
         let w = width();
         adc::start(input, s.params.rate, analog, digital, w);
+        if let Some(o) = ovr {
+            adc::set_aux1_irs((o >> 16) as u8);
+        }
         Timer::after_millis(adc::SETTLE_MS).await;
         // SAFETY: channel 6 is the ADC's (01-hardware §6); only this
         // module uses it, one `Capture` at a time.
@@ -1270,6 +1284,26 @@ pub fn test_command(rest: &[u8]) -> bool {
             raw_reply();
             true
         }
+        Some("fm") => {
+            // `rec fm A D I` (analogue index 0–15, digital step 0–59, AUX1
+            // input resistor 0 120k … 3 6k), `rec fm off`: from the next
+            // FM capture and at once on a running one (gain measurements).
+            let v: [Option<u32>; 3] = core::array::from_fn(|_| words.next().and_then(parse_u32));
+            if let [Some(a), Some(d), Some(i)] = v {
+                let (a, d, i) = (a.min(15), d.min(59), i.min(3));
+                FM_OVR.store(OVR_ON | a | d << 8 | i << 16, Relaxed);
+                if CAP_RING.load(Relaxed) != 0 && (tape_on() || shared().kind.load(Relaxed) & 3 == 2) {
+                    adc::set_gain(a as u8, d as u8);
+                    adc::set_aux1_irs(i as u8);
+                }
+            } else {
+                FM_OVR.store(0, Relaxed);
+            }
+            reply(|w| {
+                opts_text(w.s(t!(b"rec options (from the next start):")));
+            });
+            true
+        }
         Some(c @ ("width" | "mic")) => {
             let (bit, on) = match (c, words.next()) {
                 ("width", Some("32")) => (OPT_W32, Some(true)),
@@ -1310,6 +1344,15 @@ fn opts_text(w: &mut crate::audio::Writer<'_>) {
         .s(if o & OPT_W32 != 0 { t!(b"32") } else { t!(b"16") })
         .s(t!(b" mic="))
         .s(if o & OPT_MIC_SE != 0 { t!(b"se") } else { t!(b"diff") });
+    let f = FM_OVR.load(Relaxed);
+    if f & OVR_ON != 0 {
+        w.s(t!(b" fm="))
+            .u(u64::from(f & 15))
+            .s(b",")
+            .u(u64::from((f >> 8) & 63))
+            .s(b",")
+            .u(u64::from((f >> 16) & 3));
+    }
 }
 
 /// `rec raw` (U-AUD-12): while capturing, 16 words of the capture ring as
