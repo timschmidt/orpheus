@@ -923,7 +923,9 @@ yet run on the player).** `orpheus-tape` (host crate, no `unsafe`):
   RT+ song whose tags go for up to 30 s (a new item, running, no names)
   and come back with the same names; on a station that names its items,
   untagged stretches are talk (unnamed pieces only for stations that name
-  nothing). Log: `tape: piece …` for each piece the deck looks at,
+  nothing). The deck looks at pieces while a song is extracted (talk is
+  dropped at once); the splitter's queue holds 8 and, full, lets talk go
+  before a song. Log: `tape: piece …` for each piece the deck looks at,
   `tape: end …` and `tape: times …` when it ends.
 * **Simulator**: `set:tapestation=on` puts a scripted station on 101.90
   (talk, two songs, a jingle, talk, the first song again; RT+ 2.5 s late
