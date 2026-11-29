@@ -40,6 +40,14 @@
 //! 6 kΩ, `PREAMP_GAIN_DB_6K`), digital `CHn_DIGCTL[6:0]` 0–59 (0.526 dB
 //! a step). Vendor defaults: microphone 13 / 40, line-in 6 / 25, FM 10 and
 //! (not in the vendor's table, [inferred]) the line-in's 25.
+//!
+//! FM (AU-13b, 2026-11-29 [HW]): that preset with the vendor's AUX1 6 kΩ
+//! input is ≈ 17 dB too hot for this board's tuner at the default volume
+//! (59–74 % of the samples at full scale, the FIFO words saturated at
+//! `0x7FFFC000`/`0x80000000`, at every tuner volume). [`start`] still runs
+//! the vendor's sequence with it; the recorder then sets the front end for
+//! the tuner's volume ([`set_gain`], [`set_aux1_irs`],
+//! `orpheus_rec::fmgain`).
 
 use atj2157_pac::adc::{self, chdigctl, ctl, digctl, mapping};
 use atj2157_pac::cmu::{self, adcclk};
