@@ -41,10 +41,12 @@ pub const DIGITAL_STEP_MDB: i32 = 526;
 /// The digital gain's largest step.
 pub const DIGITAL_MAX: u8 = 59;
 
-/// Where a fully modulated station's peaks are put (dBFS × 10): 6 dB of
-/// headroom for a station that modulates harder, music then at about
-/// −16 dBFS RMS (the 92.9 MHz programme's crest factor is ≈ 10 dB).
-pub const TARGET_PEAK_DB10: i16 = -60;
+/// Where a fully modulated station's peaks are put (dBFS × 10, by the
+/// tables): ≈ 6 dB of headroom on the player (the first build, aimed at
+/// −6.0, measured −4.2…−6.2 over all 30 volume steps) for a station that
+/// modulates harder; music then at about −16 dBFS RMS (the 92.9 MHz
+/// programme's crest factor is ≈ 10 dB).
+pub const TARGET_PEAK_DB10: i16 = -70;
 
 /// The AUX1 input resistor used whenever the gain allows: 30 kΩ, the
 /// line input's (the vendor's 6 kΩ loads the tuner).
@@ -124,19 +126,18 @@ mod tests {
         for vol in 0..=15 {
             let fe = front_end(vol, 0);
             let p = fe.peak_db10(vol);
-            assert!((-66..=-54).contains(&p), "volume {vol}: {fe:?} peak {p}");
+            assert!((-76..=-64).contains(&p), "volume {vol}: {fe:?} peak {p}");
             assert!(fe.irs <= IRS_30K, "the 6 kΩ input is not used");
         }
     }
 
     #[test]
     fn default_volume_front_end() {
-        // UI volume 12 → tuner 5: 30 kΩ, preamp index 10, one digital step
-        // (measured on the player: peak −5.9 dBFS, RMS −16 dBFS).
-        assert_eq!(front_end(5, 0), FrontEnd { irs: 2, analog: 10, digital: 1 });
+        // UI volume 12 → tuner 5: 30 kΩ, preamp index 9, one digital step.
+        assert_eq!(front_end(5, 0), FrontEnd { irs: 2, analog: 9, digital: 1 });
         // The quietest and loudest volumes still reach the target.
-        assert_eq!(front_end(1, 0), FrontEnd { irs: 2, analog: 15, digital: 16 });
-        assert_eq!(front_end(15, 0), FrontEnd { irs: 2, analog: 2, digital: 0 });
+        assert_eq!(front_end(1, 0), FrontEnd { irs: 2, analog: 15, digital: 14 });
+        assert_eq!(front_end(15, 0), FrontEnd { irs: 2, analog: 1, digital: 4 });
     }
 
     #[test]

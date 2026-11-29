@@ -28,7 +28,9 @@
 //!   <mic|line|fm> <wav|adpcm|flac> [secs] [sub-folder]`, `rec stop`,
 //!   `rec status`, `rec raw` (the capture ring's words and the FIFO while
 //!   capturing), `rec width [16|32]` and `rec mic [diff|se]` (capture
-//!   options for U-AUD-12/13, from the next start; not stored).
+//!   options for U-AUD-12/13, from the next start; not stored), `rec
+//!   meter <src>` (the meters without a file) and `rec fm A D I|off` (the
+//!   FM front end by hand, AU-13b).
 //!
 //! Not built: monitoring the microphone in the headphones (the setting is
 //! there; the radio is heard through its bypass anyway), pre-record,
@@ -1313,8 +1315,36 @@ pub fn test_command(rest: &[u8]) -> bool {
             }
         }
         Some("status") => {
+            // A developer meter (`rec meter`) runs while it is asked.
+            if view().phase == RecPhase::Armed {
+                keepalive();
+            }
             status_reply();
             true
+        }
+        Some("meter") => {
+            // `rec meter <mic|line|fm>` (AU-13b, suite `fm_level`): the
+            // meters only, no file, as the Recorder app's ready screen;
+            // they stop 3 s after the last `rec status`.
+            let Some(src) = words.next().and_then(Source::parse) else {
+                reply(|w| {
+                    w.s(t!(b"usage: rec meter <mic|line|fm>"));
+                });
+                return true;
+            };
+            let s = RecSettings {
+                source: src,
+                params: Params { rate: 44_100, channels: src.channels(), format: Format::Wav, level: 1 },
+                chain: orpheus_rec::chain::ChainConfig::default(),
+                gain_db: 0,
+                split_min: 0,
+                monitor: false,
+            };
+            keepalive();
+            reply(|w| {
+                w.s(t!(b"rec: metering"));
+            });
+            request(Cmd::Arm(s))
         }
         Some("raw") => {
             raw_reply();
@@ -1368,7 +1398,7 @@ pub fn test_command(rest: &[u8]) -> bool {
         }
         _ => {
             reply(|w| {
-                w.s(t!(b"rec start <mic|line|fm> <wav|adpcm|flac> [secs] [sub-folder] | rec stop | rec status | rec raw | rec width [16|32] | rec mic [diff|se]"));
+                w.s(t!(b"rec start <mic|line|fm> <wav|adpcm|flac> [secs] [sub-folder] | rec stop | rec status | rec meter <mic|line|fm> | rec raw | rec width [16|32] | rec mic [diff|se] | rec fm A D I|off"));
             });
             true
         }

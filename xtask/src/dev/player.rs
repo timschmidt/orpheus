@@ -573,6 +573,14 @@ impl Player for SimPlayer {
             // AQ-0b (journey `dac_pace`): the DAC DMA's pace, exact in the
             // simulator.
             "dac rate" => "rate us=8000000 frames=352800 hz=44100".into(),
+            // AU-13b (journey `fm_level`): the radio and the recorder's
+            // meters as the player answers with a station at −6 dBFS peak.
+            "fm on" => "fm on: phase=playing khz=104700 rssi=59".into(),
+            "fm off" => "fm off: phase=off khz=104700 rssi=0".into(),
+            "rec meter fm" => "rec: metering".into(),
+            "rec status" => {
+                "rec armed src=fm fmt=wav rate=44100 ch=2 ms=0 level=-16/-16 peak=-6/-6 clip=0".into()
+            }
             // Commands without a reply leave the last one (AQ-0b: the
             // RAM tone answers when it ends; `ui say` not at all).
             "stop" | "crc on" | "crc off" => return Ok(()),
