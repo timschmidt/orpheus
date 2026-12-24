@@ -121,7 +121,8 @@ Tests: `regress_bt_playback_start_silenced_the_module`,
 
 **On the player**: installed with `dev update` (healthy start); the speaker
 reconnected by itself and `bt status` says `state=connected` (was `idle`);
-the contributor reports that music now plays over Bluetooth.
+the contributor reports that music now plays on both AirPods Pro 2 and an
+Anker SoundCore 2 speaker.
 Card and USB throughput: code untouched, not measured.
 
 Gate (`gate --no-dev`, Debian container, aarch64): **failed on one step**,
