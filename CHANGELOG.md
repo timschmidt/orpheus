@@ -161,6 +161,9 @@ the player, but not yet tried by a person; the open checks are in
 
 ### Fixed
 
+- Bluetooth: music no longer goes silent as soon as it starts (the command
+  sent to the module at every start silenced it), and headphones that
+  reconnect while Bluetooth starts are shown as connected.
 - The screen reader's speech was choppy on the player (its code paged in
   faster than it played); it is continuous alone, and over music the words
   are (TTS-3b). FLAC clicked many times a second: the clock governor took

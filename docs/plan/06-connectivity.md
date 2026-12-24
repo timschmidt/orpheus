@@ -481,7 +481,8 @@ Crate `orpheus-bt` (protocol, host-testable) + `yoton-bsp::bt` (UART, pins).
   auto-reconnect to the last device with the stock configuration's limits (a
   bounded number of attempts at power-on and on mode entry).
 * **Audio**: nothing changes in the pipeline. The DAC plays as for headphones;
-  the module is told "audio started/stopped" (command 0x05). Volume while
+  the module is told to let the sound through (command 0x05 `15 00`) when
+  playback starts; `14 00` silences it and is not sent (U-BT-7). Volume while
   streaming: keep the DAC at a fixed reference level and send absolute volume
   to the sink (command 0x26), falling back to local volume for sinks without
   absolute volume. **As built (2026-11-24):** the module's
