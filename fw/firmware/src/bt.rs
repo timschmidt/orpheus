@@ -20,8 +20,8 @@
 //!   2026-11-24). Nothing else sends 0x24 except the `bt shutdown` test
 //!   command, which runs the same sequence by hand (CLAUDE.md rule 6: no
 //!   other restricted command exists here).
-//! * Headset keys go to the player; playback start/stop goes to the
-//!   module (command 0x05); the connected device's name and the last
+//! * Headset keys go to the player; a playback start goes to the
+//!   module (command 0x05, sound on); the connected device's name and the last
 //!   device (saved by the UI under [`LAST_KEY`]) go to the UI.
 //! * The Bluetooth app (WP UI-6a) asks through [`request`]: scan, stop,
 //!   connect to an address, cancel, disconnect, forget, the sink's
@@ -589,7 +589,7 @@ pub async fn bt() {
             });
             flush(d, &mut port).await;
         }
-        // Playback start/stop to the module (command 0x05 when connected).
+        // Playback start/stop to the transmitter (a start sends command 0x05).
         let playing =
             critical_section::with(|cs| crate::media::PLAYER.borrow(cs).borrow().source) == Source::Playing;
         if playing != s.audio {

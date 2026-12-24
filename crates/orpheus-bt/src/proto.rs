@@ -58,7 +58,9 @@ pub enum Command<'a> {
     Connect(Addr),
     /// 0x04 `00`.
     Disconnect,
-    /// 0x05 `14 00` / `15 00`: audio output active / stopped.
+    /// 0x05 `15 00` / `14 00`: let the sound through / silence the module
+    /// (heard on the player, 2026-12-23; the offline analysis had them the
+    /// other way round).
     Audio(bool),
     /// 0x06 n: identity query (2 = model string, 0 = liveness probe).
     Identity(u8),
@@ -129,7 +131,7 @@ impl Command<'_> {
                 6
             }
             Command::Audio(on) => {
-                p[0] = if on { 0x14 } else { 0x15 };
+                p[0] = if on { 0x15 } else { 0x14 };
                 2
             }
             Command::Identity(n) => {
@@ -405,8 +407,8 @@ mod tests {
         assert_eq!(bytes(Command::ReadPaired), [0xAA, 0, 2, 0x2A, 0xFF, 0xD5]);
         assert_eq!(bytes(Command::StartInquiry), [0xAA, 0, 4, 0, 0x0F, 0x0C, 0x03, 0xDE]);
         assert_eq!(bytes(Command::StopInquiry), [0xAA, 0, 2, 1, 0, 0xFD]);
-        assert_eq!(bytes(Command::Audio(true)), [0xAA, 0, 3, 5, 0x14, 0, 0xE4]);
-        assert_eq!(bytes(Command::Audio(false)), [0xAA, 0, 3, 5, 0x15, 0, 0xE3]);
+        assert_eq!(bytes(Command::Audio(true)), [0xAA, 0, 3, 5, 0x15, 0, 0xE3]);
+        assert_eq!(bytes(Command::Audio(false)), [0xAA, 0, 3, 5, 0x14, 0, 0xE4]);
         assert_eq!(bytes(Command::SetAbsVolume(0x40)), [0xAA, 0, 2, 0x26, 0x40, 0x98]);
         assert_eq!(bytes(Command::ReadAbsVolume), [0xAA, 0, 1, 0x25, 0xDA]);
         assert_eq!(bytes(Command::Disconnect), [0xAA, 0, 2, 4, 0, 0xFA]);

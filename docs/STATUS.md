@@ -97,6 +97,45 @@ of every session. Newest entries first in §3.
 
 ## 3. Session log
 
+### 2026-12-23 — BT-2: music silent on real sinks: 0x05 subs swapped (contributor, own player)
+
+Report: AirPods Pro 2 and a Bluetooth speaker connect, but music is silent,
+with a blip on play/pause. Measured while silent: `state=streaming`, every
+command acknowledged, `keys=0`, PCM ring at about −14 dBFS RMS, wired
+headphones fine. After a restart the speaker played, and `bt status` said
+`state=idle` with a connected address and no 0x05 sent. Live test with the
+contributor listening to the speaker: `bt cmd 05 14 00` cut the music,
+`bt cmd 05 15 00` brought it back.
+
+* **Cause 1**: 0x05 `14 00` silences the module and `15 00` lets the sound
+  through (U-BT-7); Orpheus sent `14` at every start. Now `15` at a start (or
+  at a connection while playing), nothing at a pause: only music counts as
+  playing, so silencing would also mute speech and key clicks.
+* **Cause 2**: the module reconnects by itself, also during the start-up
+  exchange, whose end then set Idle over the live link (shown as not
+  connected; and no 0x05 sent, which is why sound worked there, and most
+  likely in the A2DP measurements of 2026-11-24 too).
+
+Tests: `regress_bt_playback_start_silenced_the_module`,
+`regress_bt_link_up_during_start_up_kept` (both fail without the fixes).
+
+**On the player**: installed with `dev update` (healthy start); the speaker
+reconnected by itself and `bt status` says `state=connected` (was `idle`);
+the contributor reports that music now plays on both AirPods Pro 2 and an
+Anker SoundCore 2 speaker.
+Card and USB throughput: code untouched, not measured.
+
+Gate (`gate --no-dev`, Debian container, aarch64): **failed on one step**,
+`test all`: `test codecs` 225 of 226 files, `speex/uwb_vbr_q7.spx` at
+−61.9 dBFS, max 955 LSB from its reference. The same file fails with the same
+numbers on `162afc97` without this change. The parts of `test all` after it, run alone:
+fuzz smoke, settings matrix pass. All other steps pass: resident 61,324 B,
+slot 1,613,824 B, stack margin 4,256 B (budget 4,096). Not run: `dev hil
+smoke`, `xtask wasm`, cargo-fuzz.
+
+**Open:** user checks 14 and 17 as written (headset keys, volume, wired
+output while streaming); speech and key clicks after a pause, by ear.
+
 ### 2026-11-29 — AU-13b: FM recordings clipped; the FM front end follows the tuner's volume (worker, player)
 
 Brief (lead, main `006087c7`): FM recordings clip (the UI-5e tape: 59–70 %

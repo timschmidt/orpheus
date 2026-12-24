@@ -486,6 +486,10 @@ impl Transmitter {
         self.phase = Phase::None;
         self.restarts = 0;
         self.emit(Output::PairedList);
+        // The module may have reconnected by itself meanwhile: keep the link.
+        if matches!(self.state, State::Connected | State::Streaming) {
+            return;
+        }
         self.set_state(State::Idle);
         if let Some(a) = self.last_device
             && self.reconnect_left > 0
@@ -1030,17 +1034,17 @@ impl Transmitter {
         Ok(())
     }
 
-    /// Playback output started/stopped (command 0x05). Remembered while
-    /// not connected and sent on connection.
+    /// Playback started/stopped. A start lets the sound through (command
+    /// 0x05 `15 00`), now or on connection. A stop only changes the state:
+    /// silencing the module would also mute what does not count as playback
+    /// (radio, speech, key clicks).
     pub fn set_audio_active(&mut self, on: bool, now: u64, tx: &mut impl Transport) {
         self.audio_active = on;
         match (self.state, on) {
             (State::Connected, true) if self.enqueue(&Command::Audio(true), DEFAULT_RETRIES).is_ok() => {
                 self.set_state(State::Streaming);
             }
-            (State::Streaming, false) if self.enqueue(&Command::Audio(false), DEFAULT_RETRIES).is_ok() => {
-                self.set_state(State::Connected);
-            }
+            (State::Streaming, false) => self.set_state(State::Connected),
             _ => {}
         }
         self.pump(now, tx);
@@ -1335,7 +1339,7 @@ mod tests {
         t.on_bytes(&link(5), 400, &mut tx);
         t.on_bytes(&link(0), 2000, &mut tx);
         assert_eq!(t.state(), State::Streaming);
-        assert_eq!(tx.take(), [ev(0x05, &[0x14, 0])]);
+        assert_eq!(tx.take(), [ev(0x05, &[0x15, 0])]);
         t.on_bytes(&ack(0x05), 2010, &mut tx);
         t.on_bytes(&link(2), 2100, &mut tx);
         assert_eq!(tx.take(), [ev(0x25, &[])]);
@@ -1369,8 +1373,7 @@ mod tests {
         // Stop playback, disconnect.
         t.set_audio_active(false, 3000, &mut tx);
         assert_eq!(t.state(), State::Connected);
-        assert_eq!(tx.take(), [ev(0x05, &[0x15, 0])]);
-        t.on_bytes(&ack(0x05), 3010, &mut tx);
+        assert!(tx.take().is_empty());
         t.disconnect(3020, &mut tx).unwrap();
         assert_eq!(tx.take(), [ev(0x04, &[0])]);
         t.on_bytes(&ack(0x04), 3030, &mut tx);
@@ -1402,6 +1405,84 @@ mod tests {
         r.extend_from_slice(&[0xC5, 0x04, 0x04, 0x24]);
         r.extend_from_slice(name);
         ev(0x03, &r)
+    }
+
+    /// Regression: silence on every Bluetooth sink as soon as a track
+    /// started (found 2026-12-23 on a second player with AirPods and a
+    /// speaker): the start sent 0x05 `14 00`, which silences the module.
+    /// `15 00` lets the sound through (heard live on the player: `14`
+    /// cuts the music, `15` brings it back). `14` is never sent: only
+    /// music counts as playing, and a pause must not mute the radio,
+    /// speech or key clicks.
+    #[test]
+    fn regress_bt_playback_start_silenced_the_module() {
+        let audio =
+            |tx: &mut Tx| -> Vec<Vec<u8>> { tx.take().into_iter().filter(|f| f[3] == 0x05).collect() };
+        let on = ev(0x05, &[0x15, 0]);
+        // Connected, then playback starts.
+        let (mut t, mut tx) = started(Config::default(), &[], None);
+        t.connect(HEADSET, 100, &mut tx).unwrap();
+        t.on_bytes(&ack(0x03), 110, &mut tx);
+        t.on_bytes(&link_ev(0, HEADSET), 900, &mut tx);
+        t.set_audio_active(true, 1000, &mut tx);
+        assert_eq!(t.state(), State::Streaming);
+        assert_eq!(audio(&mut tx), core::slice::from_ref(&on));
+        t.on_bytes(&ack(0x05), 1010, &mut tx);
+        // Pause: nothing for the module; playing again: sound on again.
+        t.set_audio_active(false, 2000, &mut tx);
+        assert_eq!(t.state(), State::Connected);
+        assert!(audio(&mut tx).is_empty());
+        t.set_audio_active(true, 3000, &mut tx);
+        assert_eq!(audio(&mut tx), core::slice::from_ref(&on));
+        // Playback already running at the connection.
+        let (mut t, mut tx) = started(Config::default(), &[], None);
+        t.set_audio_active(true, 90, &mut tx);
+        t.connect(HEADSET, 100, &mut tx).unwrap();
+        t.on_bytes(&ack(0x03), 110, &mut tx);
+        t.on_bytes(&link_ev(0, HEADSET), 900, &mut tx);
+        assert_eq!(audio(&mut tx), [on]);
+    }
+
+    /// Regression: the player showed "not connected" (state Idle) while
+    /// music played on the speaker (found 2026-12-23, `bt status`:
+    /// `state=idle` with a connected address): the module had reconnected
+    /// by itself during the start-up exchange, and its end set Idle.
+    #[test]
+    fn regress_bt_link_up_during_start_up_kept() {
+        for playing in [false, true] {
+            let mut t = Transmitter::new(Config::default());
+            t.set_last_device(Some(HEADSET));
+            let mut tx = Tx::default();
+            t.set_audio_active(playing, 0, &mut tx);
+            t.power_on(0, &mut tx);
+            t.on_bytes(&ev(0x23, &[]), 10, &mut tx);
+            t.on_bytes(&ack(0x06), 20, &mut tx);
+            // The link comes up before the paired list is in.
+            t.on_bytes(&link_ev(0, HEADSET), 25, &mut tx);
+            t.on_bytes(&ack(0x30), 30, &mut tx);
+            t.on_bytes(&ack(0x2A), 40, &mut tx);
+            if playing {
+                t.on_bytes(&ack(0x05), 45, &mut tx);
+            }
+            let mut p = std::vec![1, 0];
+            p.extend_from_slice(&HEADSET.0);
+            p.extend_from_slice(b"Phones");
+            t.on_bytes(&ev(0x2A, &p), 50, &mut tx);
+            t.tick(10_000, &mut tx);
+            assert_eq!(t.state(), if playing { State::Streaming } else { State::Connected });
+            assert_eq!(t.paired().len(), 1);
+            // No second connection attempt over the live link.
+            assert!(tx.take().iter().all(|f| f[3] != 0x03));
+            let o = outputs(&mut t);
+            assert!(o.contains(&Output::PairedList) && !o.contains(&Output::State(State::Idle)), "{o:?}");
+            // Playback started now reaches the module.
+            t.set_audio_active(false, 10_010, &mut tx);
+            t.set_audio_active(true, 10_020, &mut tx);
+            assert_eq!(t.state(), State::Streaming);
+            // Gone again: Idle.
+            t.on_bytes(&link_ev(1, HEADSET), 11_000, &mut tx);
+            assert_eq!(t.state(), State::Idle);
+        }
     }
 
     /// OK on a device while the inquiry runs: stop it, then connect; the
@@ -1478,7 +1559,7 @@ mod tests {
         assert_eq!(tx.take(), [ev(0x26, &[raw])], "volume first");
         t.on_bytes(&ack(0x26), 1010, &mut tx);
         assert!(outputs(&mut t).contains(&Output::VolumeAcked));
-        assert_eq!(tx.take(), [ev(0x05, &[0x14, 0])], "then audio");
+        assert_eq!(tx.take(), [ev(0x05, &[0x15, 0])], "then audio");
         t.on_bytes(&ack(0x05), 1020, &mut tx);
         outputs(&mut t);
         // The sink reports its start-up 0: answered with ours, not taken.
