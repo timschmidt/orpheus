@@ -25,7 +25,7 @@ use crate::gfx::{CONTENT, Gfx, SCREEN, STATUS_BAR, STRIP};
 use crate::input::{Gate, KeyGate};
 use crate::menu::{MenuBuilder, MenuSheet, SheetResult};
 use crate::nav::{Arg, Cx, Dirty, Nav, NavEntry, NavStack, ScreenId, ScreenSet, StripUse, UiRequests};
-use crate::theme::Role;
+use crate::theme::{Accent, Role, Theme};
 use crate::widgets::bars::{
     MiniPlayer, Status, draw_blank_strip, draw_hint, draw_mini_player, draw_status_bar, mini_player_overflow,
 };
@@ -148,6 +148,8 @@ pub struct Shell<T, S: ?Sized> {
     saver_drawn: Option<(u8, u8)>,
     /// The text size of the last draw (a change redraws everything).
     text: TextSize,
+    /// Whether Classic layout was active on the last draw.
+    classic: bool,
     /// The last volume step (level, max), for the screen reader (said
     /// also with the screen off, where no overlay shows).
     #[cfg(feature = "screen-reader")]
@@ -200,6 +202,7 @@ impl<T: ScreenSet<S>, S: System + ?Sized> Shell<T, S> {
             underlay_at: now,
             saver_drawn: None,
             text: svc.text_size(),
+            classic: false,
             #[cfg(feature = "screen-reader")]
             volume_said: None,
             _svc: PhantomData,
@@ -641,6 +644,12 @@ impl<T: ScreenSet<S>, S: System + ?Sized> Shell<T, S> {
             self.invalidate();
         }
         g.text = text;
+        let classic = g.pal == Theme::Classic.palette(Accent::Blue);
+        if classic != self.classic {
+            self.classic = classic;
+            self.invalidate();
+        }
+        g.classic = classic;
         let now = self.now;
         let wants = self.top.wants();
         let modal = self.sheet.is_some() || self.dialog.is_some();
@@ -656,7 +665,8 @@ impl<T: ScreenSet<S>, S: System + ?Sized> Shell<T, S> {
         if !full {
             let status = svc.status();
             if self.status_drawn != Some(status) {
-                g.with_area(STATUS_BAR, |g| draw_status_bar(g, &status, wants.title));
+                let title = status_title(g.classic, wants);
+                g.with_area(STATUS_BAR, |g| draw_status_bar(g, &status, title));
                 self.status_drawn = Some(status);
             }
         } else {
@@ -837,10 +847,15 @@ impl<T: ScreenSet<S>, S: System + ?Sized> Shell<T, S> {
     }
 }
 
+fn status_title(classic: bool, wants: crate::nav::Wants) -> Option<&'static str> {
+    if classic { wants.classic_title.or(wants.title) } else { wants.title }
+}
+
 #[cfg(test)]
 mod tests {
     extern crate std;
-    use super::saver_spot;
+    use super::{saver_spot, status_title};
+    use crate::nav::Wants;
 
     /// The screen saver's clock moves every minute and its 28 px numerals
     /// (up to "12:59", 70 px wide) stay on the panel all day.
@@ -856,5 +871,15 @@ mod tests {
             }
         }
         assert!(spots.len() > 500, "{}", spots.len());
+    }
+    #[test]
+    fn classic_title_override_only_applies_in_classic_mode() {
+        let w = Wants { title: Some("Standard"), classic_title: Some("Now Playing"), ..Wants::default() };
+        assert_eq!(status_title(true, w), Some("Now Playing"));
+        assert_eq!(status_title(false, w), Some("Standard"));
+
+        let fallback = Wants { title: Some("Music"), ..Wants::default() };
+        assert_eq!(status_title(true, fallback), Some("Music"));
+        assert_eq!(status_title(false, fallback), Some("Music"));
     }
 }

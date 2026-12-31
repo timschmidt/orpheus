@@ -63,6 +63,8 @@ pub enum Theme {
     /// High contrast, light: black on white, a dark blue accent with white
     /// text; 7:1 or better. Ignores the accent setting.
     ContrastLight,
+    /// Classic silver-blue palette; ignores the accent setting.
+    Classic,
 }
 
 /// Accent variant (Settings → Display → Accent).
@@ -93,8 +95,8 @@ impl Accent {
 }
 
 impl Theme {
-    pub const ALL: [Theme; 5] =
-        [Theme::Dark, Theme::Light, Theme::Amber, Theme::ContrastDark, Theme::ContrastLight];
+    pub const ALL: [Theme; 6] =
+        [Theme::Dark, Theme::Light, Theme::Amber, Theme::ContrastDark, Theme::ContrastLight, Theme::Classic];
 
     /// From Settings › Display › Theme's value (anything else: Dark).
     #[must_use]
@@ -104,6 +106,7 @@ impl Theme {
             2 => Theme::Amber,
             3 => Theme::ContrastDark,
             4 => Theme::ContrastLight,
+            5 => Theme::Classic,
             _ => Theme::Dark,
         }
     }
@@ -116,29 +119,31 @@ impl Theme {
 
     #[must_use]
     pub const fn palette(self, accent: Accent) -> Palette {
-        let (on_dark, on_light) = accent.colors();
-        match self {
-            Theme::Dark => Palette([
+        const BASE: [[Color; 8]; 6] = [
+            // Theme::Dark (Accent patched from `accent`)
+            [
                 rgb(14, 16, 20),    // Bg
                 rgb(36, 40, 48),    // Surface
                 rgb(238, 240, 244), // Text
                 rgb(150, 156, 168), // TextDim
-                on_dark,            // Accent
+                0,                  // Accent
                 rgb(255, 255, 255), // OnAccent
                 rgb(255, 96, 88),   // Warning
                 rgb(72, 204, 120),  // Good
-            ]),
-            Theme::Light => Palette([
+            ],
+            // Theme::Light (Accent patched from `accent`)
+            [
                 rgb(248, 248, 250),
                 rgb(226, 229, 235),
                 rgb(18, 20, 24),
                 rgb(88, 94, 104),
-                on_light,
+                0,
                 rgb(255, 255, 255),
                 rgb(196, 32, 32),
                 rgb(16, 128, 64),
-            ]),
-            Theme::Amber => Palette([
+            ],
+            // Theme::Amber
+            [
                 rgb(0, 0, 0),
                 rgb(40, 26, 0),
                 rgb(255, 184, 0),
@@ -147,8 +152,9 @@ impl Theme {
                 rgb(0, 0, 0),
                 rgb(255, 72, 40),
                 rgb(255, 224, 120),
-            ]),
-            Theme::ContrastDark => Palette([
+            ],
+            // Theme::ContrastDark
+            [
                 rgb(0, 0, 0),
                 rgb(30, 30, 30),
                 rgb(255, 255, 255),
@@ -157,8 +163,9 @@ impl Theme {
                 rgb(0, 0, 0),
                 rgb(255, 176, 160),
                 rgb(80, 240, 120),
-            ]),
-            Theme::ContrastLight => Palette([
+            ],
+            // Theme::ContrastLight
+            [
                 rgb(255, 255, 255),
                 rgb(240, 240, 240),
                 rgb(0, 0, 0),
@@ -167,8 +174,27 @@ impl Theme {
                 rgb(255, 255, 255),
                 rgb(120, 0, 0),
                 rgb(0, 88, 0),
-            ]),
+            ],
+            // Theme::Classic
+            [
+                rgb(236, 240, 244), // Bg: cool silver-white LCD
+                rgb(212, 220, 230), // Surface: brushed silver-blue bar
+                rgb(18, 24, 34),    // Text: deep slate-black
+                rgb(72, 82, 96),    // TextDim: cool slate grey
+                rgb(28, 102, 198),  // Accent: classic selection blue
+                rgb(255, 255, 255), // OnAccent: crisp white
+                rgb(184, 32, 32),   // Warning
+                rgb(20, 120, 64),   // Good: classic battery green
+            ],
+        ];
+        let (on_dark, on_light) = accent.colors();
+        let mut c = BASE[self as usize];
+        match self {
+            Theme::Dark => c[Role::Accent as usize] = on_dark,
+            Theme::Light => c[Role::Accent as usize] = on_light,
+            _ => {}
         }
+        Palette(c)
     }
 }
 
@@ -281,6 +307,16 @@ mod tests {
                     assert!(c >= 4.5, "{t:?}/{a:?}: {f:?} on {b:?} is {c:.2}:1");
                 }
             }
+        }
+    }
+    #[test]
+    fn classic_theme_is_opt_in_and_ignores_accent() {
+        assert_eq!(Theme::default(), Theme::Dark);
+        assert_eq!(Theme::from_setting(0), Theme::Dark);
+        assert_eq!(Theme::from_setting(5), Theme::Classic);
+        let base = Theme::Classic.palette(Accent::Blue);
+        for a in Accent::ALL {
+            assert_eq!(Theme::Classic.palette(a), base, "Classic ignores accent {a:?}");
         }
     }
 }

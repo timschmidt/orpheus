@@ -906,6 +906,7 @@ impl Host for HostServices {
             Theme::Amber => 2,
             Theme::ContrastDark => 3,
             Theme::ContrastLight => 4,
+            Theme::Classic => 5,
         };
         let a = match accent {
             Accent::Blue => 0,

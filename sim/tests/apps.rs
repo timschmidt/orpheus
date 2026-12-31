@@ -285,3 +285,27 @@ fn developer_rows_unlock_and_logger() {
     run(&mut s, "ok");
     assert_eq!(s.sys.drain.file, 2, "a new log is a new file");
 }
+/// Opt-in Classic theme renders distinct chrome and layout on 128×128,
+/// while Dark remains the default and switching back restores Dark pixels.
+#[test]
+fn classic_theme_renders_apps_and_now_playing() {
+    use orpheus_ui::theme::{Accent, Role, Theme};
+
+    let dark = sim("set:queue=takk set:track=1 set:pos=47000 goto:NowPlaying wait:100");
+    assert_eq!(dark.sys.settings.get(id::THEME), 0, "Dark remains default");
+
+    let classic = sim("theme:classic set:queue=takk set:track=1 set:pos=47000 goto:NowPlaying wait:100");
+    let pal = Theme::Classic.palette(Accent::Blue);
+    assert_eq!(classic.fb[0], pal.mix(Role::Surface, Role::Bg, 90));
+    assert_eq!(classic.fb[13 * 128], pal.mix(Role::Surface, Role::TextDim, 140));
+    assert_ne!(classic.fb, dark.fb);
+
+    // Switching to Classic via Settings › Display › Theme (value 5) and back to Dark (0).
+    let mut s = sim("prev ok expect-screen:Settings down*2 ok expect-screen:SettingsGroup");
+    let display_dark = s.fb.clone();
+    run(&mut s, "set:0x0304=5 wait:100");
+    assert_ne!(s.fb, display_dark);
+    assert_eq!(s.fb[0], pal.mix(Role::Surface, Role::Bg, 90));
+    run(&mut s, "set:0x0304=0 wait:100");
+    assert_eq!(s.fb, display_dark, "switching back to Dark restores exact pixels");
+}

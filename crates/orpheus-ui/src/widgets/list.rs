@@ -518,7 +518,7 @@ impl ListView {
             self.top = self.focus + 1 - rows;
         }
         let scroll = n > rows;
-        let row_w = if scroll { w - 4 } else { w };
+        let row_w = if scroll && !g.classic { w - 4 } else { w };
         let marquee = if g.motion { marquee_offset(now.since(self.focus_since), self.overflow) } else { 0 };
         let all = dirty == Dirty::All
             || !self.drawn.valid
@@ -536,11 +536,17 @@ impl ListView {
         } else {
             let top = self.top;
             let vis = |i: u32| i >= top && i < top + rows;
+            let mut redrew = false;
             if self.drawn.focus != self.focus && vis(self.drawn.focus) {
                 self.draw_row(src, g, self.drawn.focus, self.drawn.focus - self.top, row_w, 0, bg);
+                redrew = true;
             }
             if (self.drawn.focus != self.focus || self.drawn.marquee != marquee) && vis(self.focus) {
                 self.draw_row(src, g, self.focus, self.focus - self.top, row_w, marquee, bg);
+                redrew = true;
+            }
+            if redrew && scroll && g.classic {
+                draw_scrollbar(g, Rect::new(w - 3, 1, 2, h - 2), self.top, rows, n);
             }
         }
         if let Some(l) = self.jump {
@@ -586,7 +592,12 @@ impl ListView {
             Row::Pending => {
                 let pw = 36 + i16::try_from((i * 37) % 48).unwrap_or(0);
                 let c = if focused {
-                    g.fill_round(Rect::new(2, y + 1, w - 4, row_h - 2), 4, g.c(Role::Accent));
+                    if g.classic {
+                        g.fill(rect, g.c(Role::Accent));
+                        g.hline(0, y, w, g.pal.mix(Role::Accent, Role::OnAccent, 40));
+                    } else {
+                        g.fill_round(Rect::new(2, y + 1, w - 4, row_h - 2), 4, g.c(Role::Accent));
+                    }
                     g.pal.mix(Role::Accent, Role::OnAccent, 90)
                 } else {
                     g.pal.mix(bg, Role::TextDim, 70)
@@ -595,12 +606,22 @@ impl ListView {
             }
             Row::Item(it) => {
                 let (fg, dim) = if focused {
-                    g.fill_round(Rect::new(2, y + 1, w - 4, row_h - 2), 4, g.c(Role::Accent));
+                    if g.classic {
+                        g.fill(rect, g.c(Role::Accent));
+                        g.hline(0, y, w, g.pal.mix(Role::Accent, Role::OnAccent, 40));
+                    } else {
+                        g.fill_round(Rect::new(2, y + 1, w - 4, row_h - 2), 4, g.c(Role::Accent));
+                    }
                     (g.c(Role::OnAccent), g.pal.mix(Role::Accent, Role::OnAccent, 200))
-                } else if it.dim {
-                    (g.c(Role::TextDim), g.c(Role::TextDim))
                 } else {
-                    (g.c(Role::Text), g.c(Role::TextDim))
+                    if g.classic {
+                        g.hline(0, y + row_h - 1, w, g.pal.mix(bg, Role::TextDim, 30));
+                    }
+                    if it.dim {
+                        (g.c(Role::TextDim), g.c(Role::TextDim))
+                    } else {
+                        (g.c(Role::Text), g.c(Role::TextDim))
+                    }
                 };
                 let mut x = 7;
                 if let Some(ic) = it.icon {
@@ -983,5 +1004,41 @@ mod tests {
         assert_eq!(marquee_offset(800 + 500, 30), 15);
         assert_eq!(marquee_offset(800 + 1000 + 500, 30), 30);
         assert_eq!(marquee_offset(800 + 1000, 0), 0);
+    }
+
+    #[test]
+    fn classic_list_row_is_full_bleed_and_non_classic_is_pill() {
+        extern crate std;
+        use crate::gfx::{CONTENT, DirtySet, FB_PIXELS};
+        use crate::theme::{Accent, Theme};
+
+        let pal = Theme::Classic.palette(Accent::Blue);
+        let src = Plain(3);
+
+        // Classic mode: full-bleed Accent bar across x = 0..128.
+        let mut fb_classic = std::vec![0u16; FB_PIXELS];
+        let mut dirty = DirtySet::new();
+        let mut l = ListView::new();
+        {
+            let mut g = Gfx::new(&mut fb_classic, &mut dirty, pal, None);
+            g.classic = true;
+            g.with_area(CONTENT, |g| l.draw(&src, g, Dirty::All, Instant(0), Role::Bg));
+        }
+        // Top highlight line at y = CONTENT.y, x = 0.
+        assert_eq!(fb_classic[CONTENT.y as usize * 128], pal.mix(Role::Accent, Role::OnAccent, 40));
+        // Full-bleed Accent at left and right edges of row 0.
+        let mid_y = (CONTENT.y + 5) as usize;
+        assert_eq!(fb_classic[mid_y * 128], pal.get(Role::Accent));
+        assert_eq!(fb_classic[mid_y * 128 + 127], pal.get(Role::Accent));
+
+        // Non-Classic mode: rounded pill leaves x = 0 at Bg.
+        let mut fb_std = std::vec![0u16; FB_PIXELS];
+        let mut dirty2 = DirtySet::new();
+        let mut l2 = ListView::new();
+        {
+            let mut g = Gfx::new(&mut fb_std, &mut dirty2, pal, None);
+            g.with_area(CONTENT, |g| l2.draw(&src, g, Dirty::All, Instant(0), Role::Bg));
+        }
+        assert_eq!(fb_std[mid_y * 128], pal.get(Role::Bg));
     }
 }

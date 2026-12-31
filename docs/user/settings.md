@@ -29,8 +29,8 @@ or changes, Back goes up a level.
 **Brightness** has the original firmware's levels, 1 to 11 (6 at first),
 and changes at once.
 
-**Theme**: Dark, Light, Amber, and two high-contrast themes, White on
-black and Black on white.
+**Theme**: Dark (default), Light, Amber, Classic, White on black, and
+Black on white.
 
 **List roll-around** (on at first): Down on a list's last row goes to
 the first, Up on the first to the last; a held key stops at the end.

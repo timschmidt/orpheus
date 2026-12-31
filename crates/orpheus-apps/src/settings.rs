@@ -497,7 +497,8 @@ const DISPLAY: &[Setting] = &[
             S(Str::ThemeLight),
             S(Str::ThemeAmber),
             S(Str::ThemeContrastDark),
-            S(Str::ThemeContrastLight)
+            S(Str::ThemeContrastLight),
+            S(Str::ThemeClassic)
         ],
         0,
     ),

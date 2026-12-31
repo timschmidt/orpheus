@@ -328,10 +328,11 @@ impl NowPlayingScreen {
     fn draw_progress_rows<S: Services + ?Sized>(&self, svc: &S, g: &mut Gfx<'_>) {
         let (w, _) = g.size();
         let p = svc.player();
-        g.fill_role(Rect::new(0, 76, w, 38), Role::Bg);
+        let classic = g.classic && g.text == TextSize::Normal;
+        g.fill_role(Rect::new(0, if classic { 74 } else { 76 }, w, if classic { 40 } else { 38 }), Role::Bg);
         let prog =
             u16::try_from(u64::from(p.position_ms) * 1000 / u64::from(p.duration_ms.max(1))).unwrap_or(0);
-        let bar = Rect::new(6, 80, w - 12, 4);
+        let bar = if classic { Rect::new(8, 78, w - 16, 6) } else { Rect::new(6, 80, w - 12, 4) };
         draw_progress(g, bar, prog, None, Role::Bg);
         for at in [p.a_ms, p.b_ms].into_iter().flatten() {
             let x = bar.x
@@ -344,19 +345,27 @@ impl NowPlayingScreen {
         }
         let text = g.c(Role::Text);
         // Large text (A11Y-2): the times in the 16 px face.
-        let (f, base, iy) =
-            if g.text == TextSize::Normal { (FontId::Ui, 100, 91) } else { (FontId::Large, 103, 93) };
+        let (f, base, iy) = if classic {
+            (FontId::Ui, 98, 91)
+        } else if g.text == TextSize::Normal {
+            (FontId::Ui, 100, 91)
+        } else {
+            (FontId::Large, 103, 93)
+        };
+        let tx = if classic { 8 } else { 6 };
         let mut a = StrBuf::<12>::new();
         push_time(&mut a, p.position_ms);
-        g.text(6, base, a.as_str(), f, text);
+        g.text(tx, base, a.as_str(), f, text);
         let mut b = StrBuf::<12>::new();
         b.push('-');
         // From the whole elapsed seconds, so both times change together at
         // the once-a-second redraw (VER-4 finding F-UI-3).
         push_time(&mut b, p.duration_ms.saturating_sub(p.position_ms / 1000 * 1000));
-        g.text_in(w - 56, base, 50, b.as_str(), f, text, Align::Right);
-        let ic = if p.source == Source::Playing { &ui_icons::PLAY } else { &ui_icons::PAUSE };
-        g.icon((w - 10) / 2, iy, ic, text);
+        g.text_in(w - tx - 50, base, 50, b.as_str(), f, text, Align::Right);
+        if !classic {
+            let ic = if p.source == Source::Playing { &ui_icons::PLAY } else { &ui_icons::PAUSE };
+            g.icon((w - 10) / 2, iy, ic, text);
+        }
     }
 
     /// The Standard view with large text (A11Y-2, 05 §7.14): no art; the
@@ -424,6 +433,10 @@ impl NowPlayingScreen {
             self.draw_standard_large(svc, g);
             return;
         }
+        if g.classic {
+            self.draw_standard_classic(svc, g, off);
+            return;
+        }
         let (w, _) = g.size();
         let Some(t) = svc.track() else { return };
         let p = svc.player();
@@ -476,6 +489,46 @@ impl NowPlayingScreen {
         self.names_over = (Self::names_width(&t, g) - (w - 12)).max(0);
         Self::draw_names(svc, g, off.min(self.names_over));
         self.draw_progress_rows(svc, g);
+    }
+
+    /// Classic 128 × 128 Now Playing layout: track counter, centred title /
+    /// artist / album lines, framed blue progress bar and elapsed / remaining times.
+    #[inline(never)]
+    fn draw_standard_classic<S: Services + ?Sized>(&mut self, svc: &S, g: &mut Gfx<'_>, off: i16) {
+        let (w, _) = g.size();
+        let Some(t) = svc.track() else { return };
+        let p = svc.player();
+        self.art_pending = false;
+        let dim = g.c(Role::TextDim);
+        if p.queue_len > 0 {
+            let mut qp = StrBuf::<20>::new();
+            qp.push_u32(p.queue_pos + 1);
+            qp.push_str(" of ");
+            qp.push_u32(p.queue_len);
+            g.text_in(0, 12, w, qp.as_str(), FontId::Ui, dim, Align::Center);
+        }
+        self.names_over = (g.measure(t.title, FontId::UiBold) - (w - 12)).max(0);
+        Self::draw_classic_title(svc, g, off.min(self.names_over));
+        if !t.artist.is_empty() {
+            g.text_in(6, 50, w - 12, t.artist, FontId::Ui, dim, Align::Center);
+        }
+        if !t.album.is_empty() {
+            g.text_in(6, 64, w - 12, t.album, FontId::Ui, dim, Align::Center);
+        }
+        self.draw_progress_rows(svc, g);
+    }
+
+    fn draw_classic_title<S: Services + ?Sized>(svc: &S, g: &mut Gfx<'_>, off: i16) {
+        let (w, _) = g.size();
+        let Some(t) = svc.track() else { return };
+        let r = Rect::new(6, 20, w - 12, 19);
+        g.fill_role(Rect::new(0, r.y, w, r.h), Role::Bg);
+        let text = g.c(Role::Text);
+        if off > 0 {
+            g.with_clip(r, |g| g.text(r.x - off, 34, t.title, FontId::UiBold, text));
+        } else {
+            g.text_in(r.x, 34, r.w, t.title, FontId::UiBold, text, Align::Center);
+        }
     }
 
     /// The names line's pieces: the artist (dim) and a dash when there is
@@ -898,7 +951,11 @@ impl<S: Services + ?Sized> Screen<S> for NowPlayingScreen {
             let was = self.drawn.unwrap_or(snap);
             if self.view == V_STANDARD {
                 if snap.scroll != was.scroll {
-                    Self::draw_names(svc, g, snap.scroll);
+                    if g.classic && g.text == TextSize::Normal {
+                        Self::draw_classic_title(svc, g, snap.scroll);
+                    } else {
+                        Self::draw_names(svc, g, snap.scroll);
+                    }
                 }
                 if (snap.second, snap.bar, snap.source) != (was.second, was.bar, was.source) {
                     self.draw_progress_rows(svc, g);
@@ -975,11 +1032,13 @@ impl<S: Services + ?Sized> Screen<S> for NowPlayingScreen {
             settings::Choice::S(s) => Some(self.lang.get(*s)),
             _ => None,
         });
+        let classic_title = (self.view == V_STANDARD).then(|| self.lang.get(Str::NowPlaying));
         Wants {
             ticks: true,
             full_screen: self.view == V_BIG_ART,
             strip: StripUse::Content,
             title,
+            classic_title,
             is_player: true,
             menu_key: false,
         }
@@ -1285,5 +1344,21 @@ mod tests {
         // Out of range (a damaged store): the nearest end.
         assert_eq!(seek_step_ms(-1, 0), 2000);
         assert_eq!(seek_step_ms(9, 0), 30_000);
+    }
+    #[test]
+    fn classic_now_playing_header_title() {
+        use super::{NowPlayingScreen, V_STANDARD, V_UP_NEXT};
+        use crate::services::Services;
+        use orpheus_ui::nav::Screen;
+
+        let mut screen = NowPlayingScreen { view: V_STANDARD, ..Default::default() };
+        let w = <NowPlayingScreen as Screen<dyn Services>>::wants(&screen);
+        assert_eq!(w.title, Some("Standard"));
+        assert_eq!(w.classic_title, Some("Now Playing"));
+
+        screen.view = V_UP_NEXT;
+        let w = <NowPlayingScreen as Screen<dyn Services>>::wants(&screen);
+        assert_eq!(w.title, Some("Up next"));
+        assert_eq!(w.classic_title, None);
     }
 }

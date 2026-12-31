@@ -1244,6 +1244,7 @@ strings! {
     TapeTurnedShort = "Side B",
     TapeCardFullShort = "Card full",
     TapeCardErrorShort = "Card error",
+    ThemeClassic = "Classic",
 }
 
 /// Number of strings.

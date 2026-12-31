@@ -184,6 +184,8 @@ pub struct Gfx<'a> {
     /// size lists, menus, dialogs, the strip and Now Playing draw in
     /// ([`Gfx::ui`]). Set by the shell's draw.
     pub text: TextSize,
+    /// Classic layout mode (active when [`crate::theme::Theme::Classic`] is selected). Set by the shell's draw.
+    pub classic: bool,
     org_x: i16,
     org_y: i16,
     area: Rect,
@@ -206,6 +208,7 @@ impl<'a> Gfx<'a> {
             pal,
             motion: true,
             text: TextSize::Normal,
+            classic: false,
             org_x: 0,
             org_y: 0,
             area: SCREEN,

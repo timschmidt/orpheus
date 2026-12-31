@@ -657,7 +657,8 @@ impl<H: Host> Sim<H> {
                         "amber" => Theme::Amber,
                         "contrast-dark" => Theme::ContrastDark,
                         "contrast-light" => Theme::ContrastLight,
-                        _ => bail!("theme: dark, light, amber, contrast-dark, contrast-light"),
+                        "classic" => Theme::Classic,
+                        _ => bail!("theme: dark, light, amber, contrast-dark, contrast-light, classic"),
                     };
                     self.set_theme(t, self.accent);
                 }

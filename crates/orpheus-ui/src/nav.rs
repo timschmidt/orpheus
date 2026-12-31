@@ -54,6 +54,9 @@ pub struct Wants {
     pub strip: StripUse,
     /// Shown in the status bar when the clock is off.
     pub title: Option<&'static str>,
+    /// Override `title` when Classic layout (`g.classic`) is active; falls
+    /// back to `title` when `None`.
+    pub classic_title: Option<&'static str>,
     /// This screen is the player of the current source (no mini-player).
     pub is_player: bool,
     /// The screen takes the Menu key itself (games: Menu is a game key);
@@ -69,6 +72,7 @@ impl Default for Wants {
             full_screen: false,
             strip: StripUse::Auto,
             title: None,
+            classic_title: None,
             is_player: false,
             menu_key: false,
         }

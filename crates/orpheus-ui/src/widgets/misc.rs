@@ -9,6 +9,28 @@ use crate::theme::Role;
 
 /// Horizontal progress bar with an optional buffered range (0..=1000 each).
 pub fn draw_progress(g: &mut Gfx<'_>, r: Rect, value: u16, buffered: Option<u16>, bg: Role) {
+    if g.classic {
+        let track = g.pal.mix(bg, Role::TextDim, 45);
+        let border = g.pal.mix(bg, Role::TextDim, 110);
+        g.fill(r, track);
+        g.stroke(r, border);
+        let inner_w = (r.w - 2).max(0);
+        let inner_h = (r.h - 2).max(0);
+        let wpx = |v: u16| i16::try_from(i32::from(inner_w) * i32::from(v.min(1000)) / 1000).unwrap_or(0);
+        if let Some(b) = buffered {
+            let bw = wpx(b);
+            if bw > 0 && inner_h > 0 {
+                let c = g.pal.mix(bg, Role::TextDim, 130);
+                g.fill(Rect::new(r.x + 1, r.y + 1, bw, inner_h), c);
+            }
+        }
+        let fw = wpx(value);
+        if fw > 0 && inner_h > 0 {
+            let c = g.c(Role::Accent);
+            g.fill(Rect::new(r.x + 1, r.y + 1, fw, inner_h), c);
+        }
+        return;
+    }
     let rad = r.h / 2;
     let track = g.pal.mix(bg, Role::TextDim, 70);
     g.fill_role(r, bg);
@@ -167,5 +189,23 @@ mod tests {
         assert_ne!(spinner_at(true, 0), spinner_at(true, 130));
         assert_eq!(spinner_at(false, 0), spinner_at(false, 130));
         assert_eq!(spinner_at(false, 0), spinner_at(false, 777));
+    }
+
+    #[test]
+    fn classic_progress_bar_is_framed_rectangle() {
+        let mut fb = std::vec![0u16; FB_PIXELS];
+        let mut dirty = DirtySet::new();
+        let pal = Theme::Classic.palette(Accent::Blue);
+        let r = Rect::new(8, 78, 112, 6);
+        {
+            let mut g = Gfx::new(&mut fb, &mut dirty, pal, None);
+            g.classic = true;
+            draw_progress(&mut g, r, 500, None, Role::Bg);
+        }
+        // Corner pixel is the 1 px rectangular border (not rounded Bg).
+        assert_eq!(fb[78 * 128 + 8], pal.mix(Role::Bg, Role::TextDim, 110));
+        // Interior left half is Accent fill; interior right half is track.
+        assert_eq!(fb[80 * 128 + 10], pal.get(Role::Accent));
+        assert_eq!(fb[80 * 128 + 100], pal.mix(Role::Bg, Role::TextDim, 45));
     }
 }
